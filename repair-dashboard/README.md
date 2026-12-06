@@ -167,11 +167,26 @@ straight to this dashboard:
 BOOT_DOMAIN=boot.innotel.tech ./scripts/build-ipxe.sh   # writes assets/ipxe.efi
 ```
 
-It pins iPXE `v2.0.0`, bakes in `https://boot.innotel.tech/boot.ipxe`, adds the
-roots the chain needs (Let's Encrypt for the panel and Debian's mirrors, Sectigo
-for GitHub's release URLs) and boots the local disk when the dashboard cannot be
-reached. The Docker image runs the same script at build time, so a deploy serves
-`/ipxe.efi` with no manual copy.
+It pins iPXE `v2.0.0`, bakes in `https://boot.innotel.tech/boot.ipxe`, and boots
+the local disk when the dashboard cannot be reached. The Docker image runs the
+same script at build time, so a deploy serves `/ipxe.efi` with no manual copy.
+
+TLS needs a word, because it is not a root store. iPXE's `TRUST=` is a list of
+SHA-256 fingerprints, and one only counts when a certificate carrying it appears
+in the chain the server sends: a self-signed root the server omits validates
+nothing. So the script connects to each host it has to trust (`BOOT_DOMAIN` plus
+the catalog mirrors, override with `TRUST_HOSTS`) and pins the certificate that
+host presents at the top of its chain. In practice: the Let's Encrypt hosts share
+`ISRG Root YR`, `repo.almalinux.org` pins `Certainly Intermediate R1`, and
+`github.com` pins `Sectigo Public Server Authentication Root E46`.
+
+Two consequences:
+
+- Pins are fetched at build time, so a rotated chain needs a rebuild. In
+  particular `boot.innotel.tech` did not resolve when this was written, so the
+  panel's own chain is not pinned yet: rebuild once the DNS record is live.
+- `scripts/check-tls-path.sh` boots the built binary and proves a handshake
+  actually goes through, rather than trusting that the pins were baked.
 
 `assets/ipxe.efi` is not committed; locally, run the script above. Until you do,
 `/ipxe.efi` answers 404 with these instructions.
@@ -245,6 +260,40 @@ are installed it also validates each kickstart and the preseed with them. `PUBLI
 (or a base URL set in the panel) adds a check that the script hands the installer
 `https://` answer URLs behind the proxy. Point it at a staging instance: it arms
 profiles, so a machine that network boots meanwhile would be wiped.
+
+## Check the https path under QEMU
+
+`scripts/check-tls-path.sh` does not take the pins on faith. It builds the
+bootloader, boots it under UEFI (QEMU + OVMF) and has it fetch
+`test/tls-probe.ipxe` over TLS from `raw.githubusercontent.com`. The fixture
+reports back over http to a listener the script runs, so the verdict does not
+depend on reading a console. The same build is then repeated with an unrelated
+pin and has to fail: that is what shows the pins are doing the work.
+
+```bash
+cd repair-dashboard
+QEMU=qemu-system-x86_64 \
+OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd \
+OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd \
+./scripts/check-tls-path.sh
+```
+
+It needs `qemu-system-x86_64`, OVMF firmware and `/dev/kvm` (it falls back to
+TCG), plus the probe fixture pushed to `REF` (default: the current branch),
+since that is where the bootloader fetches it from. Real output:
+
+```
+  pin: repo.almalinux.org -> C = US, O = Certainly, CN = Certainly Intermediate R1
+  pin: github.com -> C = GB, O = Sectigo Limited, CN = Sectigo Public Server Authentication Root E46
+  pin: raw.githubusercontent.com shares C = US, O = ISRG, CN = Root YR
+  host-pins: accepted
+  wrong-pin: rejected
+PASS: the built bootloader fetched an iPXE script over https from a Let's Encrypt host, accepting the certificate it presents
+PASS: the same build with an unrelated pin refused that handshake, so the handshake depends on the baked pins
+```
+
+It is not part of CI: that runner has no firmware and no KVM, so a green workflow
+would say nothing about the handshake.
 
 ## Safety
 

@@ -27,7 +27,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 say() { printf '  %s\n' "$*"; }
 
-for tool in git make gcc perl curl openssl awk; do
+for tool in git make gcc perl openssl awk timeout; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
 done
 
@@ -54,39 +54,53 @@ EOF
   say "chain url: ${SCHEME}://${BOOT_DOMAIN}/boot.ipxe"
 fi
 
-# iPXE ships an empty trust store, so every https download would fail. Each root
-# here is one a catalog URL actually chains to, checked with openssl against the
-# host's presented chain:
-#   ISRG Root X1   the panel (Let's Encrypt via the Coolify proxy), deb.debian.org,
-#                  releases.ubuntu.com, download.rockylinux.org, GitHub's raw host
-#   USERTrust ECC  github.com: Sectigo DV E36 <- Sectigo Root E46 <- USERTrust ECC
-#   Starfield G2   repo.almalinux.org: Certainly Intermediate R1 <- Starfield G2
-# USERTrust RSA anchors no catalog host, so it stays out.
-ROOTS="ISRG Root X1|USERTrust ECC Certification Authority|Starfield Root Certificate Authority - G2"
+# iPXE has no root store. TRUST is a list of SHA-256 fingerprints, and one only
+# counts if a certificate carrying it appears in the chain the server sends: a
+# self-signed root a server never sends cannot validate anything. So the pins are
+# taken from the certificate each host actually presents at the top of its chain.
+# Rebuild the image to refresh them; check-tls-path.sh boots the result and
+# proves a handshake really goes through.
+HOSTS=${TRUST_HOSTS:-$BOOT_DOMAIN deb.debian.org download.rockylinux.org repo.almalinux.org releases.ubuntu.com github.com raw.githubusercontent.com mirrors.kernel.org}
 trust_arg=""
 case "$TRUST" in
   none)
     say "trust: none (deliberately empty store)"
     ;;
   curated)
-    curl -fsSL https://curl.se/ca/cacert.pem -o "$WORK/cacert.pem"
-    awk -v dir="$WORK" '/BEGIN CERTIFICATE/{n++} {print > sprintf("%s/cert-%03d.pem", dir, n)}' "$WORK/cacert.pem"
-    : > "$WORK/trust.pem"
-    IFS='|' read -r -a wanted <<< "$ROOTS"
-    for cert in "$WORK"/cert-*.pem; do
-      subject=$(openssl x509 -noout -subject -in "$cert" 2>/dev/null || true)
-      for want in "${wanted[@]}"; do
-        case "$subject" in
-          *"$want"*)
-            cat "$cert" >> "$WORK/trust.pem"
-            say "trust: $want"
-            break
-            ;;
-        esac
+    pins=""
+    seen=" "
+    n=0
+    for host in $HOSTS; do
+      dir="$WORK/ch-$host"
+      mkdir -p "$dir"
+      echo | timeout 20 openssl s_client -showcerts -connect "$host:443" \
+        -servername "$host" 2>/dev/null |
+        awk -v d="$dir" '/BEGIN CERTIFICATE/{m++} {print > sprintf("%s/%02d.pem", d, m)}' || true
+      top=""
+      for cert in "$dir"/*.pem; do
+        [ -e "$cert" ] && openssl x509 -in "$cert" -noout 2>/dev/null >/dev/null && top="$cert"
       done
+      if [ -z "$top" ]; then
+        say "pin: $host did not answer, skipped (rebuild once it is reachable)"
+        continue
+      fi
+      fingerprint=$(openssl x509 -in "$top" -noout -sha256 -fingerprint 2>/dev/null | sed 's/.*=//')
+      [ -n "$fingerprint" ] || { say "pin: $host sent no certificate, skipped"; continue; }
+      subject=$(openssl x509 -in "$top" -noout -subject 2>/dev/null | sed 's/subject=//')
+      case "$seen" in
+        *" $fingerprint "*)
+          say "pin: $host shares $subject"
+          continue
+          ;;
+      esac
+      seen="$seen$fingerprint "
+      n=$((n + 1))
+      cp "$top" "$WORK/pin-$n.pem"
+      pins="${pins:+$pins,}$WORK/pin-$n.pem"
+      say "pin: $host -> $subject"
     done
-    [ -s "$WORK/trust.pem" ] || { echo "no trust roots found in the Mozilla bundle" >&2; exit 1; }
-    trust_arg="TRUST=$WORK/trust.pem"
+    [ -n "$pins" ] || { echo "could not fetch a single trust pin" >&2; exit 1; }
+    trust_arg="TRUST=$pins"
     ;;
   *)
     [ -s "$TRUST" ] || { echo "TRUST file $TRUST is missing or empty" >&2; exit 1; }
@@ -95,6 +109,9 @@ case "$TRUST" in
     ;;
 esac
 
+# TRUST and EMBED are consumed here: left in the environment, make would treat
+# them as its own and try to load a certificate file by that name.
+unset TRUST EMBED
 say "building ipxe.efi (${JOBS} jobs) ..."
 make -C "$WORK/ipxe/src" -j"$JOBS" bin-x86_64-efi/ipxe.efi \
   EMBED="$WORK/embed.ipxe" $trust_arg >/dev/null

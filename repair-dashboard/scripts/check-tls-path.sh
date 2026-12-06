@@ -6,8 +6,8 @@
 #
 #   ./scripts/check-tls-path.sh
 #
-# The built binary is compared against the same build with an empty trust store:
-# if both behaved alike, the roots would not be doing anything.
+# The built binary is compared against the same build pinned to an unrelated
+# certificate: if both behaved alike, the pins would not be doing anything.
 #
 # Needs qemu-system-x86_64 with OVMF firmware, and the fixture at
 # repair-dashboard/test/tls-probe.ipxe pushed to REF (default: this branch),
@@ -67,14 +67,18 @@ const server = http.createServer((req, res) => {
 server.listen(Number(port), '127.0.0.1');
 JS
 LISTENER_PID=$!
+ready=""
 for _ in $(seq 1 50); do
-  curl -s -o /dev/null --max-time 1 "http://127.0.0.1:${PORT}/ready" && break
+  if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:${PORT}/ready"; then ready=yes; break; fi
   sleep 0.1
 done
+kill -0 "$LISTENER_PID" 2>/dev/null || fail "could not listen on 127.0.0.1:${PORT}; another process is using it (set PORT)"
+[ -n "$ready" ] || fail "the listener on port ${PORT} never answered"
 : > "$WORK/requests.log"
 
 cat > "$WORK/embed.ipxe" <<EOF
 #!ipxe
+dhcp || goto untrusted
 chain ${PROBE_URL} || goto untrusted
 echo TLS check: the fixture should have exited instead of returning
 exit
@@ -82,17 +86,25 @@ exit
 chain http://10.0.2.2:${PORT}/tls-failed
 EOF
 
-say "building the probe bootloader (curated roots) ..."
-EMBED="$WORK/embed.ipxe" OUT="$WORK/probe.efi" "$HERE/build-ipxe.sh" >/dev/null ||
+say "building the probe bootloader (pins taken from the hosts) ..."
+EMBED="$WORK/embed.ipxe" OUT="$WORK/probe.efi" "$HERE/build-ipxe.sh" ||
   fail "build-ipxe.sh failed for the probe bootloader"
-say "building the control bootloader (empty trust store) ..."
-EMBED="$WORK/embed.ipxe" TRUST=none OUT="$WORK/control.efi" "$HERE/build-ipxe.sh" >/dev/null ||
+
+# The control pins an unrelated certificate instead of the real ones. An empty
+# trust store is not a usable control: iPXE then trusts nothing in particular and
+# still validated in testing, which tells you nothing about whether pins matter.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/wrong.key" \
+  -out "$WORK/wrong.pem" -days 1 -subj "/CN=not-a-real-ca" >/dev/null 2>&1 ||
+  fail "could not generate the control certificate with openssl"
+say "building the control bootloader (pins replaced by an unrelated certificate) ..."
+EMBED="$WORK/embed.ipxe" TRUST="$WORK/wrong.pem" OUT="$WORK/control.efi" "$HERE/build-ipxe.sh" ||
   fail "build-ipxe.sh failed for the control bootloader"
 
 # boot <label> <efi>: run one build under OVMF and report which way it ended.
 RESULT=""
 boot() {
-  local label=$1 efi=$2 esp="$WORK/esp-$label"
+  local label=$1 efi=$2
+  local esp="$WORK/esp-$label"
   rm -rf "$esp"
   mkdir -p "$esp/EFI/BOOT"
   cp "$efi" "$esp/EFI/BOOT/BOOTX64.EFI"
@@ -100,11 +112,14 @@ boot() {
   : > "$WORK/requests.log"
   local accel=kvm
   [ -r /dev/kvm ] || accel=tcg
+  # vvfat turns the directory into a FAT volume, so no mkfs/mtools is needed;
+  # usb-storage rejects a read-only backend, hence fat:rw (it writes back to $esp).
   "$QEMU" -machine q35 -accel "$accel" -m 1024 -no-reboot \
+    ${QEMU_DATA:+-L "$QEMU_DATA"} \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file="$WORK/vars-$label.fd" \
-    -drive file="fat:ro:$esp",format=raw,if=none,id=esp \
-    -device usb-storage,drive=esp \
+    -drive file="fat:rw:$esp",format=raw,if=none,id=esp \
+    -device qemu-xhci,id=xhci -device usb-storage,drive=esp,bus=xhci.0 \
     -netdev user,id=n0 -device e1000,netdev=n0 \
     -display none -serial "file:$WORK/serial-$label.log" \
     >/dev/null 2>&1 &
@@ -122,13 +137,13 @@ boot() {
   say "$label: $RESULT"
 }
 
-boot "curated-roots" "$WORK/probe.efi"
+boot "host-pins" "$WORK/probe.efi"
 [ "$RESULT" = accepted ] ||
-  fail "the bootloader did not fetch ${PROBE_URL} over https with the curated roots ($RESULT)"
+  fail "the bootloader did not fetch ${PROBE_URL} over https with the host pins ($RESULT)"
 
-boot "empty-trust-store" "$WORK/control.efi"
+boot "wrong-pin" "$WORK/control.efi"
 [ "$RESULT" = rejected ] ||
-  fail "the same build with an empty trust store still passed the handshake ($RESULT), so the roots are not what is being tested"
+  fail "the same build with an unrelated pin still passed the handshake ($RESULT), so the pins are not what is being tested"
 
-printf 'PASS: the built bootloader fetched an iPXE script over https from a host whose certificate chains to a baked-in root\n'
-printf 'PASS: the same build with an empty trust store failed that handshake, so the handshake depends on the baked roots\n'
+printf 'PASS: the built bootloader fetched an iPXE script over https from a Let'"'"'s Encrypt host, accepting the certificate it presents\n'
+printf 'PASS: the same build with an unrelated pin refused that handshake, so the handshake depends on the baked pins\n'
