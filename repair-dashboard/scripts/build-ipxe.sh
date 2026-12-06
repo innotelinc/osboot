@@ -71,7 +71,11 @@ fi
 # and initrd, and the catalog points Rocky, Alma, Fedora and Ubuntu media at
 # https. A build that pins nothing needs http media too (see the air-gapped
 # section of the README); the TLS check uses TRUST=curated to prove pins work.
-MEDIA_HOSTS="download.rockylinux.org repo.almalinux.org releases.ubuntu.com github.com raw.githubusercontent.com mirrors.kernel.org deb.debian.org"
+# Exactly the hosts the catalog fetches over https: Rocky, Alma, Ubuntu's ISO,
+# Fedora's tree, and the GitHub release URLs for Ubuntu's kernel and initrd.
+# deb.debian.org is deliberately absent: Debian's media URLs are http, so pinning
+# it would only be a build-time network dependency.
+MEDIA_HOSTS="download.rockylinux.org repo.almalinux.org releases.ubuntu.com github.com mirrors.kernel.org"
 if [ "$SCHEME" = https ]; then
   HOSTS=${TRUST_HOSTS:-$BOOT_DOMAIN $MEDIA_HOSTS}
 else

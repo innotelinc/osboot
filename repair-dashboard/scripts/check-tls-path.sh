@@ -18,6 +18,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=${REPO:-innotelinc/osboot}
 REF=${REF:-$(git -C "$HERE" rev-parse --abbrev-ref HEAD 2>/dev/null || echo development)}
 PROBE_URL=${PROBE_URL:-https://raw.githubusercontent.com/${REPO}/${REF}/repair-dashboard/test/tls-probe.ipxe}
+# The fixture lives on a host the catalog never fetches from, so the probe build
+# pins that host explicitly instead of relying on the media pins.
+PROBE_HOST=${PROBE_HOST:-$(printf '%s' "$PROBE_URL" | sed -E 's|^https?://([^/:]+).*|\1|')}
 QEMU=${QEMU:-qemu-system-x86_64}
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
@@ -86,8 +89,8 @@ exit
 chain http://10.0.2.2:${PORT}/tls-failed
 EOF
 
-say "building the probe bootloader (pins taken from the hosts) ..."
-EMBED="$WORK/embed.ipxe" OUT="$WORK/probe.efi" "$HERE/build-ipxe.sh" ||
+say "building the probe bootloader (pinning ${PROBE_HOST}) ..."
+TRUST_HOSTS="$PROBE_HOST" EMBED="$WORK/embed.ipxe" OUT="$WORK/probe.efi" "$HERE/build-ipxe.sh" ||
   fail "build-ipxe.sh failed for the probe bootloader"
 
 # The control pins an unrelated certificate instead of the real ones. An empty
