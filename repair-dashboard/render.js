@@ -178,7 +178,6 @@ function debianPreseed(profile, config, hostname) {
     // this file are never read; name the installed machine here instead.
     `printf '%s\\n' '${hostname}' > /target/etc/hostname`,
     `sed -i 's/^127\\.0\\.1\\.1.*/127.0.1.1 ${hostname}/' /target/etc/hosts`,
-    `grep -q '^127\\.0\\.1\\.1' /target/etc/hosts || printf '127.0.1.1 ${hostname}\\n' >> /target/etc/hosts`,
     `mkdir -p /target/home/${user}/.ssh`,
     `printf '%s\\n' ${keyList} >> /target/home/${user}/.ssh/authorized_keys`,
     `in-target chown -R ${user}:${user} /home/${user}/.ssh`,
