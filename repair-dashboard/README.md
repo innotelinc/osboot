@@ -302,7 +302,8 @@ Two QEMU details it has to get right, both found by running a real installer:
   unplugs the stick with `device_del` once the kernel and initrd are loaded, so
   the installer only ever sees the target disk.
 
-It arms the panel while it runs, so point it at a staging instance.
+It arms the panel while it runs and disarms it on exit, but point it at a staging
+instance anyway: a machine that network boots during the run would be wiped.
 
 ## Check the https path under QEMU
 
