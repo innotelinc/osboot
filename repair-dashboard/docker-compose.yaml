@@ -1,0 +1,31 @@
+# Coolify (deploy.innotel.us) runs this as a Docker Compose resource.
+#
+#   1. Base directory: repair-dashboard
+#   2. Docker Compose location: repair-dashboard/docker-compose.yaml
+#   3. Domains: service "repair", port 3000, https://boot.innotel.tech
+#   4. Environment: ADMIN_TOKEN (32 random hex bytes); optional SITE_NAME
+#
+# Coolify's proxy terminates TLS and routes boot.innotel.tech to port 3000
+# inside the container, so no ports are published on the host.
+services:
+  repair:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Baked into the bootloader: change it and redeploy to rebuild iPXE.
+        BOOT_DOMAIN: ${BOOT_DOMAIN:-boot.innotel.tech}
+    restart: unless-stopped
+    # PORT, HOST, DATA_DIR and the health check come from the image.
+    environment:
+      SITE_NAME: ${SITE_NAME:-network repair}
+      # The panel refuses to sign in without this; set it in Coolify.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN to 32 random hex bytes}
+    expose:
+      - '3000'
+    volumes:
+      # Armed profile, SSH keys and the boot log outlive a redeploy.
+      - repair-data:/app/data
+
+volumes:
+  repair-data:

@@ -64,21 +64,49 @@ State lives in `data/` (`config.json`, `boot-events.ndjson`) and is gitignored.
 
 ## Deploy on i4 with Coolify
 
-The image is `repair-dashboard/Dockerfile`; nothing else in this repository
-changes.
+The image is `repair-dashboard/Dockerfile` and the compose resource is
+`repair-dashboard/docker-compose.yaml`; nothing else in this repository changes.
+The image compiles its own bootloader with `https://boot.innotel.tech` baked in,
+so `/ipxe.efi` works on the first deploy.
 
-1. In Coolify, add the repository as a resource, **Dockerfile** build pack.
-2. Base directory `repair-dashboard`, Dockerfile location `repair-dashboard/Dockerfile`.
+**Compose resource (what deploy.innotel.us runs)**
+
+1. Coolify → **+ New** → **Docker Compose**, repository `innotelinc/osboot`,
+   branch `development`, base directory `repair-dashboard`, compose location
+   `repair-dashboard/docker-compose.yaml`.
+2. **Domains** → *Add domain* → service `repair`, protocol `https`, hostname
+   `boot.innotel.tech`, internal port `3000`.
+3. **Environment** → `ADMIN_TOKEN` (32 random hex bytes); optional `SITE_NAME`.
+4. Deploy.
+
+**Dockerfile resource (one container, no compose)**
+
+1. Add the repository as a resource, **Dockerfile** build pack.
+2. Base directory `repair-dashboard`, Dockerfile `repair-dashboard/Dockerfile`.
 3. Port `3000`, health check path `/healthz`.
-4. Domain `https://boot.innotel.tech` (Coolify's Traefik terminates TLS).
-5. Persistent storage: mount a volume at `/app/data` so the armed profile,
-   SSH keys and boot log survive redeploys.
-6. Environment: `ADMIN_TOKEN` (32 random hex bytes) and `SITE_NAME`. Deploy.
-7. Deploy once, then copy your built `ipxe.efi` into `repair-dashboard/assets/`
-   and commit it (see below), or bind-mount it at `/app/assets/ipxe.efi`.
+4. Domain `https://boot.innotel.tech` (Coolify's proxy terminates TLS).
+5. Persistent storage: mount a volume at `/app/data` so the armed profile, SSH
+   keys and boot log survive redeploys.
+6. Environment: `ADMIN_TOKEN` and `SITE_NAME`. Deploy.
+
+The `BOOT_DOMAIN` build argument defaults to `boot.innotel.tech` and is baked
+into the bootloader: serving the panel under another name means changing that
+argument and redeploying, not just editing the domain.
 
 Nothing is published to Coolify from this repository automatically; those steps
 run on i4.
+
+### The panel at deploy.innotel.us
+
+`deploy.innotel.us` sits behind Authentik (`auth.innotel.us`): every path,
+`/api/v1/*` included, answers `302` to the SSO login until you sign in. Creating
+or editing the resource is therefore a browser job, and scripted deploys need a
+Coolify API token *plus* an Authentik bypass for `/api/v1/*`, or the token is
+redirected like any other request.
+
+Coolify's proxy issues the `boot.innotel.tech` certificate itself (Let's
+Encrypt), which the bootloader trusts. If you serve the panel with a certificate
+from another CA, add that root to the trust list in `scripts/build-ipxe.sh`.
 
 ### DNS for `boot.innotel.tech`
 
@@ -132,23 +160,25 @@ chain --autofree https://boot.innotel.tech/menu.ipxe
 
 ## Build the bootloader from this repository
 
-The repo's Ansible build produces the iPXE binary with `boot_domain` baked into its
-embedded script. Build it pointed at the dashboard:
+`scripts/build-ipxe.sh` builds an iPXE UEFI binary whose embedded script chains
+straight to this dashboard:
 
 ```bash
-# user_overrides.yml (temporary local build settings)
-#   boot_domain: boot.innotel.tech
-#   boot_version: "3.x"
-
-docker build -t localbuild --platform=linux/amd64 -f Dockerfile .
-docker run --rm -it --platform=linux/amd64 -v "$(pwd)":/buildout localbuild
-cp buildout/ipxe/netboot.xyz-snp.efi repair-dashboard/assets/ipxe.efi
+BOOT_DOMAIN=boot.innotel.tech ./scripts/build-ipxe.sh   # writes assets/ipxe.efi
 ```
 
-The binary chains `https://boot.innotel.tech/menu.ipxe`; the dashboard answers
-`/menu.ipxe` by chaining straight to `/boot.ipxe`, so the netboot.xyz menu never
-appears. Commit `assets/ipxe.efi` (about 1 MB) so the Coolify image can serve it,
-or bind-mount it at `/app/assets/ipxe.efi`.
+It pins iPXE `v2.0.0`, bakes in `https://boot.innotel.tech/boot.ipxe`, adds the
+roots the chain needs (Let's Encrypt for the panel and Debian's mirrors, Sectigo
+for GitHub's release URLs) and boots the local disk when the dashboard cannot be
+reached. The Docker image runs the same script at build time, so a deploy serves
+`/ipxe.efi` with no manual copy.
+
+`assets/ipxe.efi` is not committed; locally, run the script above. Until you do,
+`/ipxe.efi` answers 404 with these instructions.
+
+The repository's Ansible build (`boot_domain` + `netboot.xyz-snp.efi`) still works
+if you already build netboot.xyz binaries; that one chains `/menu.ipxe`, which
+the dashboard forwards to `/boot.ipxe`.
 
 ## Air-gapped sites
 
