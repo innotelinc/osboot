@@ -174,6 +174,11 @@ function debianPreseed(profile, config, hostname) {
   const keyList = config.sshKeys.map((key) => `'${shellSingle(key)}'`).join(' ');
   const user = config.adminUser;
   const lateCommand = [
+    // A preseed/url is fetched after netcfg has already run, so netcfg/* values in
+    // this file are never read; name the installed machine here instead.
+    `printf '%s\\n' '${hostname}' > /target/etc/hostname`,
+    `sed -i 's/^127\\.0\\.1\\.1.*/127.0.1.1 ${hostname}/' /target/etc/hosts`,
+    `grep -q '^127\\.0\\.1\\.1' /target/etc/hosts || printf '127.0.1.1 ${hostname}\\n' >> /target/etc/hosts`,
     `mkdir -p /target/home/${user}/.ssh`,
     `printf '%s\\n' ${keyList} >> /target/home/${user}/.ssh/authorized_keys`,
     `in-target chown -R ${user}:${user} /home/${user}/.ssh`,
@@ -188,10 +193,6 @@ function debianPreseed(profile, config, hostname) {
     'd-i debian-installer/language string en',
     'd-i debian-installer/country string US',
     'd-i keyboard-configuration/xkb-keymap select us',
-    'd-i netcfg/choose_interface select auto',
-    'd-i netcfg/dhcp_timeout string 60',
-    `d-i netcfg/get_hostname string ${hostname}`,
-    'd-i netcfg/get_domain string local',
     'd-i hw-detect/load_firmware boolean true',
     'd-i mirror/country string manual',
     'd-i mirror/protocol string http',
@@ -224,6 +225,9 @@ function debianPreseed(profile, config, hostname) {
     'd-i passwd/user-uid string 1000',
     'd-i user-setup/allow-password-weak boolean true',
     'd-i user-setup/encrypt-home boolean false',
+    // Without this the installer picks the desktop task and spends gigabytes on a
+    // GUI login that a headless repair machine never uses.
+    'tasksel tasksel/first multiselect standard, ssh-server',
     'd-i pkgsel/include string openssh-server sudo ca-certificates',
     'd-i pkgsel/update-policy select none',
     'd-i pkgsel/upgrade select none',

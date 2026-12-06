@@ -235,6 +235,9 @@ profiles, so a machine that network boots meanwhile would be wiped.
   the SSH keys you paste.
 - Debian installs to the first disk it finds (`list-devices disk | head -n1`) and
   Ubuntu's layout picks the largest disk, so neither asks which disk to wipe.
+- Debian needs roughly 10 GB: its EFI scheme reserves about 1 GB for the ESP,
+  1 GB for /boot, at least 8 GB for / and room for swap. A smaller disk stops at
+  "Unable to satisfy all constraints on the partition" and waits for a human.
 
 ## Limits
 

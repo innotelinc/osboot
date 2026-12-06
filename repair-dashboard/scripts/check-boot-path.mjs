@@ -40,11 +40,16 @@ function adminToken() {
 }
 
 const failures = [];
+const skipped = [];
 const fail = (where, message) => {
   failures.push(`${where}: ${message}`);
   console.log(`  FAIL ${message}`);
 };
 const ok = (message) => console.log(`  ok   ${message}`);
+const skip = (message) => {
+  skipped.push(message);
+  console.log(`  skip ${message}`);
+};
 
 const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'repair-bootpath-'));
 
@@ -178,6 +183,14 @@ for (const profile of catalog.list()) {
       if (!/^d-i partman\/early_command string debconf-set partman-auto\/disk /m.test(answer.body)) {
         fail(id, 'preseed does not preselect the target disk (multi-disk machines would prompt)');
       }
+      // Left unset, tasksel installs a desktop environment on a headless machine.
+      if (!/^tasksel tasksel\/first multiselect .*\bstandard\b/m.test(answer.body)) {
+        fail(id, 'preseed does not pin tasksel/first, so the desktop task may be installed');
+      }
+      // A preseed/url cannot set netcfg/*, so the name is written in late_command.
+      if (!/^d-i preseed\/late_command string .*\/target\/etc\/hostname/m.test(answer.body)) {
+        fail(id, 'preseed does not name the installed machine (late_command must write /etc/hostname)');
+      }
     }
     if (file === 'ks.cfg') {
       if (!/^%packages$/m.test(answer.body) || !/^%end$/m.test(answer.body)) fail(id, 'kickstart has no %packages block');
@@ -190,6 +203,8 @@ for (const profile of catalog.list()) {
       if (check) {
         if (check.status === 0) ok('ksvalidator accepts the kickstart');
         else fail(id, `ksvalidator rejected the kickstart: ${(check.stderr || check.stdout).trim().split('\n')[0]}`);
+      } else {
+        skip(`${id}: ksvalidator not installed, kickstart only checked for structure`);
       }
     }
     if (file === 'preseed.cfg') {
@@ -197,6 +212,8 @@ for (const profile of catalog.list()) {
       if (check) {
         if (check.status === 0) ok('debconf accepts the preseed');
         else fail(id, `debconf rejected the preseed: ${(check.stderr || check.stdout).trim()}`);
+      } else {
+        skip(`${id}: debconf-set-selections not installed, preseed only checked for structure`);
       }
     }
     ok(`answers/${file} ${answer.status} ${answer.type} ${answer.body.length}B`);
@@ -240,6 +257,12 @@ const restore = await api({
 });
 if (restore.status !== 200) fail('restore', `could not restore the previous config (${restore.status})`);
 else ok('previous config restored');
+
+if (skipped.length) {
+  console.log(`\nNOT VERIFIED: ${skipped.length} answer file(s) passed only the structural checks`);
+  for (const line of skipped) console.log(` - ${line}`);
+  console.log('   install the missing validator to have them parsed properly');
+}
 
 console.log(`\n${failures.length ? `FAILED: ${failures.length} finding(s)` : 'PASS: every profile served a usable boot path'}`);
 for (const line of failures) console.log(` - ${line}`);
