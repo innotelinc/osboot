@@ -1,0 +1,251 @@
+# network repair dashboard
+
+A small self-hosted service, built next to netboot.xyz, for repairing machines
+over the network **without touching the console**. An admin picks one operating
+system in the panel; every machine that network boots is then wiped, reinstalled and
+reboots into the fresh system. Clients get no menu and no questions: connect, boot,
+done.
+
+```
+firmware ──DHCP──▶ iPXE ──GET /boot.ipxe──▶ dashboard ──▶ kernel + initrd
+                          │                                  │
+                          └──GET /answers/<os>/…◀────────────┘ (unattended)
+                                        │
+                                  fresh OS, reboot
+```
+
+The dashboard is the only thing the clients talk to after DHCP. It generates the
+iPXE script and the installer answer file for the OS the admin selected:
+
+| family | installer | answer format |
+|--------|-----------|---------------|
+| Ubuntu 24.04 / 26.04 | Subiquity | autoinstall (cloud-init NoCloud `user-data` / `meta-data`) |
+| Debian 13 (trixie) | debian-installer | `preseed.cfg` |
+| Rocky Linux 9 | Anaconda | kickstart `ks.cfg` |
+| AlmaLinux 9 | Anaconda | kickstart `ks.cfg` |
+| Fedora Server 44 | Anaconda | kickstart `ks.cfg` |
+
+Every kernel/initrd URL in `catalog.js` comes from this repository's own
+netboot.xyz menus (or the upstream mirror those menus point at) and was probed
+live before being committed.
+
+## A repair run
+
+1. Admin opens the panel, picks the OS, adds an SSH public key, presses
+   **save & arm** for a window (or until disarmed).
+2. The broken machine boots over the network (UEFI HTTP Boot or PXE, see below).
+3. DHCP hands it `http://boot.innotel.tech/ipxe.efi`.
+4. iPXE loads `/menu.ipxe`, which immediately chains `/boot.ipxe`.
+5. `/boot.ipxe` fetches the selected kernel and initrd, with the autoinstall /
+   preseed / kickstart arguments.
+6. The installer pulls `/answers/<os>/…`, wipes the disk, installs, reboots.
+7. The machine comes back with one sudo user, your SSH key, sshd enabled.
+
+The panel's **boot activity** table shows each machine that hit the server: time,
+stage (`boot`, then `answers`), OS, client IP, generated hostname and detail.
+Hostnames are deterministic: `<prefix>-<last 4 MAC hex>`, else
+`<prefix>-<3rd octet>-<4th octet>` of the IPv4 address.
+
+## Run locally
+
+No dependencies, no build step, Node 22+:
+
+```bash
+cd repair-dashboard
+node server.js
+# open http://localhost:3000 and sign in with the token it prints
+```
+
+On the first start the server generates the admin token, prints `admin token
+<hex>` and keeps it in `data/admin-token` (mode 0600); later starts print that
+path instead. Set `ADMIN_TOKEN` yourself to use your own value and skip the file.
+
+State lives in `data/` (`config.json`, `boot-events.ndjson`) and is gitignored.
+
+## Deploy on i4 with Coolify
+
+The image is `repair-dashboard/Dockerfile`; nothing else in this repository
+changes.
+
+1. In Coolify, add the repository as a resource, **Dockerfile** build pack.
+2. Base directory `repair-dashboard`, Dockerfile location `repair-dashboard/Dockerfile`.
+3. Port `3000`, health check path `/healthz`.
+4. Domain `https://boot.innotel.tech` (Coolify's Traefik terminates TLS).
+5. Persistent storage: mount a volume at `/app/data` so the armed profile,
+   SSH keys and boot log survive redeploys.
+6. Environment: `ADMIN_TOKEN` (32 random hex bytes) and `SITE_NAME`. Deploy.
+7. Deploy once, then copy your built `ipxe.efi` into `repair-dashboard/assets/`
+   and commit it (see below), or bind-mount it at `/app/assets/ipxe.efi`.
+
+Nothing is published to Coolify from this repository automatically; those steps
+run on i4.
+
+### DNS for `boot.innotel.tech`
+
+At the DNS host for `innotel.tech`:
+
+| type | name | value | notes |
+|------|------|-------|-------|
+| A | `boot` | i4 public IPv4 | required |
+| AAAA | `boot` | i4 public IPv6 | optional, add if clients are IPv6 |
+
+If the zone is on Cloudflare, keep this record **DNS only** (grey cloud). A
+proxied record sits behind Cloudflare's edge, which adds nothing here and hides
+the origin from LAN clients. Ports 80 and 443 must reach i4 so Coolify can issue
+the certificate and serve the panel.
+
+For a site that must work with no internet at all, override the name locally on
+your DNS server instead of changing the public record:
+
+```
+boot.innotel.tech.  A  192.168.1.10
+```
+
+Then every machine on that LAN resolves the name to the repair server, including
+when the uplink is down.
+
+## DHCP: handing machines to the dashboard
+
+The dashboard never speaks DHCP or TFTP; that stays on your router or a small
+`dnsmasq` next to it. `dnsmasq.conf.example` in this directory has a working
+example. Three options, in order of preference:
+
+**UEFI HTTP Boot, no TFTP at all.** The firmware looks at DHCP option 60
+(`HTTPClient`) and option 67 (a URL), downloads the iPXE binary over HTTP and
+starts. On `dnsmasq`:
+
+```
+dhcp-vendorclass=set:httpclient,HTTPClient
+dhcp-option=tag:httpclient,option:bootfile-name,http://boot.innotel.tech/ipxe.efi
+```
+
+**Classic PXE.** Serve `ipxe.efi` / `undionly.kpxe` over TFTP as `filename` and
+set `next-server` to `boot.innotel.tech`; iPXE then chains `/menu.ipxe` itself
+over HTTPS.
+
+**Machines already running netboot.xyz iPXE.** Point them at the dashboard
+instead of the netboot.xyz menu:
+
+```
+chain --autofree https://boot.innotel.tech/menu.ipxe
+```
+
+## Build the bootloader from this repository
+
+The repo's Ansible build produces the iPXE binary with `boot_domain` baked into its
+embedded script. Build it pointed at the dashboard:
+
+```bash
+# user_overrides.yml (temporary local build settings)
+#   boot_domain: boot.innotel.tech
+#   boot_version: "3.x"
+
+docker build -t localbuild --platform=linux/amd64 -f Dockerfile .
+docker run --rm -it --platform=linux/amd64 -v "$(pwd)":/buildout localbuild
+cp buildout/ipxe/netboot.xyz-snp.efi repair-dashboard/assets/ipxe.efi
+```
+
+The binary chains `https://boot.innotel.tech/menu.ipxe`; the dashboard answers
+`/menu.ipxe` by chaining straight to `/boot.ipxe`, so the netboot.xyz menu never
+appears. Commit `assets/ipxe.efi` (about 1 MB) so the Coolify image can serve it,
+or bind-mount it at `/app/assets/ipxe.efi`.
+
+## Air-gapped sites
+
+Installs pull kernels, initrds and packages from the upstream mirrors unless you
+override them. In the panel, section **4 · install media** has, per profile:
+
+| field | used for |
+|-------|----------|
+| kernel URL, initrd URL | the boot files iPXE loads |
+| live ISO URL | Ubuntu Subiquity (it boots the live ISO) |
+| package repo URL | Rocky, Alma, Fedora `inst.repo` |
+| APT mirror URL | Ubuntu `apt` source, Debian preseed mirror |
+
+Copy the same files once to a local web server, paste its URLs there, and the
+repair keeps working with the WAN down. Layouts that matter:
+
+```
+# Debian
+http://mirror.local/debian/dists/trixie/main/installer-amd64/current/images/netboot/debian-installer/amd64/linux
+http://mirror.local/debian/dists/trixie/main/installer-amd64/current/images/netboot/debian-installer/amd64/initrd.gz
+
+# RHEL family (repo URL is inst.repo)
+http://mirror.local/rocky/9/BaseOS/x86_64/os
+
+# Ubuntu (kernel, initrd and the live ISO)
+http://mirror.local/ubuntu/24.04/vmlinuz
+http://mirror.local/ubuntu/24.04/initrd
+http://mirror.local/ubuntu/24.04/ubuntu-24.04.4-live-server-amd64.iso
+```
+
+The netboot.xyz menus in this repository are still how you boot one-off live
+systems by hand; the dashboard only automates the reinstall path.
+
+## Endpoints
+
+| method | path | who | purpose |
+|--------|------|-----|---------|
+| GET | `/healthz` | anyone | container health check |
+| GET | `/boot.ipxe` | clients | the generated install script, or a local-disk boot when disarmed |
+| GET | `/menu.ipxe` | clients | immediate chain to `/boot.ipxe` for netboot.xyz-built loaders |
+| GET | `/ipxe.efi` | firmware | the iPXE binary from `assets/ipxe.efi` |
+| GET | `/answers/<profile>/<file>` | installer | unattended answers, only while that profile is armed |
+| GET | `/` | admin | panel or sign-in |
+| POST | `/login`, `/logout` | admin | token sign-in |
+| GET/POST | `/api/state` | admin | read and change the config, arm or disarm |
+| GET | `/api/events` | admin | recent boot activity |
+
+## Check the boot path without hardware
+
+`scripts/check-boot-path.mjs` fetches exactly what a real machine would: it signs
+in, arms each profile in turn, requests `/boot.ipxe` and every answer file **with
+no cookie** (as iPXE and the installers do), validates them, then puts your
+configuration back. A broken script or answer file fails here instead of on the
+machine that is waiting to install.
+
+```bash
+cd repair-dashboard
+node scripts/check-boot-path.mjs                     # against http://127.0.0.1:3000
+BASE_URL=https://boot.innotel.tech ADMIN_TOKEN=… node scripts/check-boot-path.mjs
+```
+
+It exits non-zero on a finding, and when `ksvalidator` or `debconf-set-selections`
+are installed it also validates each kickstart and the preseed with them. `PUBLIC_HOST`
+(or a base URL set in the panel) adds a check that the script hands the installer
+`https://` answer URLs behind the proxy. Point it at a staging instance: it arms
+profiles, so a machine that network boots meanwhile would be wiped.
+
+## Safety
+
+- Nothing is armed by default, and an armed window expires. A machine booting a
+  disarmed server gets `sanboot --drive 0x80`: its own disk, untouched.
+- While armed, **any** machine on that broadcast domain that network boots is
+  wiped. Do not leave a repair profile armed on a production LAN.
+- Answer files (which contain your SSH public keys) are served only while the
+  profile is armed.
+- The panel is behind `ADMIN_TOKEN` (constant-time compare, `HttpOnly` cookie,
+  12 hours, eight sign-in attempts per IP per ten minutes). With `ADMIN_TOKEN`
+  unset the server generates one on first start, keeps it in `data/admin-token`
+  (mode 0600) and prints it, so a local run always has a token to sign in with.
+- Behind TLS the cookie is `SameSite=None; Secure` and the panel also accepts a
+  `Bearer` session token, so sign-in works inside a cross-site preview iframe.
+  Where third-party cookies are blocked, a full reload asks for the token again.
+- Use key-only access: the installer locks the account password and enables only
+  the SSH keys you paste.
+- Debian installs to the first disk it finds (`list-devices disk | head -n1`) and
+  Ubuntu's layout picks the largest disk, so neither asks which disk to wipe.
+
+## Limits
+
+- DHCP and TFTP are not part of this service; `dnsmasq.conf.example` is a bridge,
+  not a managed component.
+- Clients must be able to reach `boot.innotel.tech` (or the LAN IP you put in local
+  DNS), and the installers need the distro mirrors unless you override them.
+- Each RHEL-family profile names the comps environment its tree ships
+  (`minimal-environment` for Rocky/Alma, `server-product-environment` for Fedora).
+  If a release renames it, the install aborts instead of producing a half system.
+- The catalog covers the five unattended families above. Windows, Proxmox and the
+  live/utility images stay in the netboot.xyz menus.
+- Boot activity is an in-memory ring of the last 500 events, persisted to
+  `data/boot-events.ndjson` (trimmed at 2000 lines).

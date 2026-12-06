@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>network repair</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0f14;
+  --panel: #111820;
+  --panel-2: #0e151d;
+  --line: #1e2b36;
+  --text: #d7e2ea;
+  --muted: #7d8fa0;
+  --accent: #3ddc97;
+  --warn: #ffb454;
+  --danger: #ff6b6b;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+header.bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 22px clamp(16px, 4vw, 40px);
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, #0e151d, #0b0f14);
+}
+h1 { margin: 0; font-size: 20px; letter-spacing: .04em; }
+header p { margin: 6px 0 0; color: var(--muted); max-width: 60ch; }
+.status { display: flex; align-items: center; gap: 12px; }
+.pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.pill.on { color: #04140c; background: var(--accent); border-color: var(--accent); }
+.pill.off { color: var(--muted); }
+main {
+  display: grid;
+  gap: 18px;
+  padding: 22px clamp(16px, 4vw, 40px) 60px;
+  max-width: 1180px;
+}
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  padding: 18px 20px 20px;
+}
+.panel h2 { margin: 0 0 4px; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+.hint { margin: 0 0 16px; color: var(--muted); font-size: 12.5px; max-width: 110ch; }
+.grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); }
+.card {
+  display: grid;
+  gap: 3px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  cursor: pointer;
+  position: relative;
+}
+.card:hover { border-color: #2c4354; }
+.card input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+.card:has(input:checked) { border-color: var(--accent); background: #0f1f19; }
+.card .name { font-weight: 700; padding-right: 58px; }
+.card .badge {
+  position: absolute; top: 10px; right: 11px;
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px;
+}
+.card .note { color: var(--muted); font-size: 12px; }
+.fields { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.field { display: grid; gap: 5px; }
+.field span { font-size: 11.5px; color: var(--muted); letter-spacing: .04em; }
+.field.wide { grid-column: 1 / -1; }
+input[type="text"], input[type="url"], select, textarea {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+textarea { min-height: 92px; resize: vertical; }
+input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); outline-offset: 1px; }
+code { color: #a6e3c5; background: #0d1a16; padding: 1px 5px; border-radius: 5px; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+button {
+  padding: 10px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: #04140c; font-weight: 700; }
+button.danger { color: var(--danger); border-color: #3a2228; }
+button.ghost { padding: 6px 12px; font-size: 12px; }
+#toast { color: var(--accent); font-size: 12.5px; min-height: 1em; }
+#toast.bad { color: var(--danger); }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 400; text-transform: uppercase; letter-spacing: .06em; font-size: 11px; }
+td.mono { white-space: nowrap; }
+td .tag { font-size: 11px; color: var(--accent); }
+td .tag.idle { color: var(--warn); }
+.links { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.links li { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; }
+.links span { color: var(--muted); font-size: 12px; min-width: 168px; }
+.links a { color: var(--accent); text-decoration: none; word-break: break-all; }
+.links a:hover { text-decoration: underline; }
+.warnbox {
+  border: 1px solid #3a2b1a; background: #171107; color: var(--warn);
+  border-radius: 10px; padding: 10px 12px; font-size: 12.5px; margin: 0 0 14px;
+}
+.warnbox[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div>
+    <h1>network repair</h1>
+    <p>One OS, one boot, a fresh install. Every machine that PXE boots gets wiped, reinstalled and reboots into the new system without a single prompt.</p>
+  </div>
+  <div class="status">
+    <span id="pill" class="pill off">disarmed</span>
+    <form method="post" action="/logout"><button class="ghost" type="submit">sign out</button></form>
+  </div>
+</header>
+
+<main>
+  <form id="config" method="post" autocomplete="off">
+    <section class="panel">
+      <h2>1 · offered OS</h2>
+      <p class="hint">The admin picks the one system repair clients install. Clients never choose — the iPXE script is generated from this selection.</p>
+      <div id="profiles" class="grid"></div>
+    </section>
+
+    <section class="panel">
+      <h2>2 · arming</h2>
+      <p class="hint">An armed profile wipes and reinstalls the next machine that network boots. Disarm the moment your rack is repaired — an armed profile wipes any machine that boots it.</p>
+      <p id="warn" class="warnbox" hidden></p>
+      <div class="fields">
+        <label class="field">
+          <span>arm window</span>
+          <select name="armMinutes">
+            <option value="0">until disarmed</option>
+            <option value="15">15 minutes</option>
+            <option value="60" selected>60 minutes</option>
+            <option value="240">4 hours</option>
+            <option value="1440">24 hours</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>3 · identity &amp; access</h2>
+      <p class="hint">The installer creates one sudo user with a locked password and this SSH key. Key-only access means no password prompt ever appears on the console.</p>
+      <div class="fields">
+        <label class="field">
+          <span>hostname prefix</span>
+          <input name="hostnamePrefix" type="text" spellcheck="false" placeholder="repair">
+        </label>
+        <label class="field">
+          <span>admin user</span>
+          <input name="adminUser" type="text" spellcheck="false" placeholder="repair">
+        </label>
+        <label class="field">
+          <span>timezone</span>
+          <input name="timezone" type="text" spellcheck="false" placeholder="UTC">
+        </label>
+        <label class="field">
+          <span>locale</span>
+          <input name="locale" type="text" spellcheck="false" placeholder="en_US.UTF-8">
+        </label>
+        <label class="field">
+          <span>disk layout</span>
+          <select name="layout">
+            <option value="direct">whole disk (direct)</option>
+            <option value="lvm">LVM</option>
+          </select>
+        </label>
+        <label class="field wide">
+          <span>SSH public keys, one per line</span>
+          <textarea name="sshKeys" spellcheck="false" placeholder="ssh-ed25519 AAAA... you@laptop"></textarea>
+        </label>
+        <label class="field wide">
+          <span>extra kernel arguments (optional)</span>
+          <input name="extraKernelArgs" type="text" spellcheck="false" placeholder="console=ttyS0,115200n8">
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>4 · install media</h2>
+      <p class="hint">Blank means the upstream mirror baked into the catalog. For an air-gapped site, copy the kernel, initrd and live ISO to a local mirror once and paste their URLs here.</p>
+      <div id="overrides" class="fields"></div>
+    </section>
+
+    <section class="panel">
+      <h2>5 · public address</h2>
+      <p class="hint">Address clients reach this panel on. Blank derives it from the incoming request (behind the proxy, set it to <code>https://boot.innotel.tech</code>).</p>
+      <div class="fields">
+        <label class="field wide">
+          <span>base URL</span>
+          <input name="baseUrl" type="url" spellcheck="false" placeholder="https://boot.innotel.tech">
+        </label>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button type="submit" name="mode" value="arm" class="primary">save &amp; arm</button>
+      <button type="submit" name="mode" value="save">save only</button>
+      <button type="button" id="disarm" class="danger">disarm</button>
+      <span id="toast" role="status"></span>
+    </div>
+  </form>
+
+  <section class="panel">
+    <h2>boot links</h2>
+    <ul class="links">
+      <li><span>iPXE boot script</span><a id="link-boot" data-path="/boot.ipxe" href="#">/boot.ipxe</a></li>
+      <li><span>iPXE binary</span><a id="link-efi" data-path="/ipxe.efi" href="#">/ipxe.efi</a></li>
+      <li><span>installer answers</span><a id="link-answers" href="#">/answers/…</a></li>
+    </ul>
+  </section>
+
+  <section class="panel">
+    <h2>boot activity</h2>
+    <p class="hint">Machines that hit this server. <span class="tag">boot</span> means the iPXE script was served, <span class="tag">answers</span> means the installer fetched its answers.</p>
+    <table>
+      <thead>
+        <tr><th>time</th><th>stage</th><th>OS</th><th>machine</th><th>hostname</th><th>detail</th></tr>
+      </thead>
+      <tbody id="events"><tr><td colspan="6">loading…</td></tr></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+const form = document.getElementById('config');
+const profilesRoot = document.getElementById('profiles');
+const overridesRoot = document.getElementById('overrides');
+const eventsBody = document.getElementById('events');
+const toastEl = document.getElementById('toast');
+const warnEl = document.getElementById('warn');
+const pillEl = document.getElementById('pill');
+
+const SESSION_KEY = 'repair_session';
+
+let saved = null;
+let profiles = [];
+let boot = { armed: false, reason: '', profile: '' };
+
+function credential() {
+  try {
+    return sessionStorage.getItem(SESSION_KEY) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function requestHeaders(extra) {
+  const headers = Object.assign({ accept: 'application/json' }, extra || {});
+  const token = credential();
+  if (token) headers.authorization = 'Bearer ' + token;
+  return headers;
+}
+
+function attr(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (character) => {
+    switch (character) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      default: return '&#39;';
+    }
+  });
+}
+
+function cell(value) {
+  return String(value == null ? '' : value).replace(/[&<>]/g, (character) => {
+    switch (character) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      default: return '&gt;';
+    }
+  });
+}
+
+function toast(message, bad) {
+  toastEl.textContent = message;
+  toastEl.classList.toggle('bad', Boolean(bad));
+  if (message) setTimeout(() => { toastEl.textContent = ''; }, 6000);
+}
+
+function renderProfiles() {
+  profilesRoot.innerHTML = '';
+  for (const profile of profiles) {
+    const card = document.createElement('label');
+    card.className = 'card';
+    card.innerHTML =
+      '<input type="radio" name="profile" value="' + attr(profile.id) + '">' +
+      '<span class="name">' + cell(profile.name) + '</span>' +
+      '<span class="badge">' + cell(profile.family) + '</span>' +
+      '<span class="note">' + cell(profile.note) + '</span>';
+    profilesRoot.appendChild(card);
+  }
+}
+
+function renderOverrides() {
+  const selected = form.querySelector('input[name="profile"]:checked');
+  const profile = selected ? profiles.find((entry) => entry.id === selected.value) : null;
+  overridesRoot.innerHTML = '';
+  if (!profile) {
+    overridesRoot.textContent = 'select an OS above to see its media URLs';
+    return;
+  }
+  const fields = [['kernel', 'kernel URL'], ['initrd', 'initrd URL']];
+  if (profile.family === 'ubuntu') fields.push(['iso', 'live ISO URL']);
+  if (profile.family === 'rhel') fields.push(['repo', 'package repo URL']);
+  if (profile.family === 'ubuntu' || profile.family === 'debian') fields.push(['mirror', 'APT mirror URL']);
+  const current = (saved && saved.overrides && saved.overrides[profile.id]) || {};
+  for (const [key, label] of fields) {
+    const field = document.createElement('label');
+    field.className = 'field';
+    field.innerHTML =
+      '<span>' + attr(label) + '</span>' +
+      '<input name="ov-' + attr(key) + '" type="url" spellcheck="false" placeholder="upstream default" value="' +
+      attr(current[key] || '') + '">';
+    overridesRoot.appendChild(field);
+  }
+}
+
+function fillForm() {
+  if (!saved) return;
+  const radio = Array.from(form.querySelectorAll('input[name="profile"]')).find((input) => input.value === saved.profile);
+  if (radio) radio.checked = true;
+  form.elements.hostnamePrefix.value = saved.hostnamePrefix || '';
+  form.elements.adminUser.value = saved.adminUser || '';
+  form.elements.timezone.value = saved.timezone || '';
+  form.elements.locale.value = saved.locale || '';
+  form.elements.layout.value = saved.layout || 'direct';
+  form.elements.sshKeys.value = (saved.sshKeys || []).join('\n');
+  form.elements.extraKernelArgs.value = saved.extraKernelArgs || '';
+  form.elements.baseUrl.value = saved.baseUrl || '';
+  form.elements.armMinutes.value = String(saved.armMinutes === undefined ? 60 : saved.armMinutes);
+  renderOverrides();
+}
+
+function renderBoot(state) {
+  boot = state || boot;
+  pillEl.textContent = boot.armed ? 'armed' : 'disarmed';
+  pillEl.className = 'pill ' + (boot.armed ? 'on' : 'off');
+  if (boot.armed) {
+    warnEl.hidden = true;
+    warnEl.textContent = '';
+  } else {
+    warnEl.hidden = false;
+    warnEl.textContent = 'Not armed: ' + (boot.reason || 'no OS is armed') + '. Machines boot their local disk instead.';
+  }
+}
+
+function renderLinks(base, profileId) {
+  const bootLink = document.getElementById('link-boot');
+  const efiLink = document.getElementById('link-efi');
+  const answersLink = document.getElementById('link-answers');
+  const origin = base || location.origin;
+  bootLink.href = origin + bootLink.dataset.path;
+  bootLink.textContent = bootLink.href;
+  efiLink.href = origin + efiLink.dataset.path;
+  efiLink.textContent = efiLink.href;
+  answersLink.href = profileId ? origin + '/answers/' + profileId : '#';
+  answersLink.textContent = profileId ? origin + '/answers/' + profileId + '/…' : 'select an OS to see answer files';
+}
+
+function renderEvents(events) {
+  if (!Array.isArray(events) || !events.length) {
+    eventsBody.innerHTML = '<tr><td colspan="6">no boots recorded yet</td></tr>';
+    return;
+  }
+  eventsBody.innerHTML = events
+    .map((event) => {
+      const when = new Date(event.at);
+      const stage = event.stage === 'answers' ? '<span class="tag">answers</span>' : event.stage === 'boot' ? '<span class="tag">boot</span>' : '<span class="tag idle">' + cell(event.stage) + '</span>';
+      return (
+        '<tr>' +
+        '<td class="mono">' + cell(when.toLocaleTimeString()) + '</td>' +
+        '<td>' + stage + '</td>' +
+        '<td>' + cell(event.profile || '—') + '</td>' +
+        '<td class="mono">' + cell(event.ip || '—') + '</td>' +
+        '<td class="mono">' + cell(event.hostname || '—') + '</td>' +
+        '<td>' + cell(event.detail || '') + '</td>' +
+        '</tr>'
+      );
+    })
+    .join('');
+}
+
+async function load() {
+  const response = await fetch('/api/state', { headers: requestHeaders() });
+  if (response.status === 401) {
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* private mode */ }
+    location.href = '/';
+    return;
+  }
+  const data = await response.json();
+  saved = data.config;
+  profiles = data.profiles;
+  renderProfiles();
+  fillForm();
+  renderBoot(data.boot);
+  renderEvents(data.events);
+  renderLinks(location.origin, data.boot.profile);
+}
+
+async function post(body) {
+  const response = await fetch('/api/state', {
+    method: 'POST',
+    headers: requestHeaders({ 'content-type': 'application/json' }),
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    toast(data.error || 'save failed', true);
+    return;
+  }
+  saved = data.config;
+  renderBoot(data.boot);
+  renderEvents(data.events);
+  renderLinks(location.origin, data.boot.profile);
+  renderOverrides();
+}
+
+function payload(mode) {
+  const selected = form.querySelector('input[name="profile"]:checked');
+  const override = {};
+  for (const key of ['kernel', 'initrd', 'iso', 'repo', 'mirror']) {
+    const field = form.querySelector('[name="ov-' + key + '"]');
+    if (field) override[key] = field.value.trim();
+  }
+  return {
+    mode,
+    profile: selected ? selected.value : '',
+    armMinutes: Number(form.elements.armMinutes.value || 0),
+    hostnamePrefix: form.elements.hostnamePrefix.value,
+    adminUser: form.elements.adminUser.value,
+    sshKeys: form.elements.sshKeys.value,
+    timezone: form.elements.timezone.value,
+    locale: form.elements.locale.value,
+    layout: form.elements.layout.value,
+    extraKernelArgs: form.elements.extraKernelArgs.value,
+    baseUrl: form.elements.baseUrl.value,
+    override,
+  };
+}
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const mode = event.submitter && event.submitter.value === 'arm' ? 'arm' : 'save';
+  post(payload(mode)).then(() => toast(mode === 'arm' ? 'saved and armed' : 'saved'));
+});
+
+profilesRoot.addEventListener('change', renderOverrides);
+
+document.getElementById('disarm').addEventListener('click', () => {
+  post(payload('disarm')).then(() => toast('disarmed'));
+});
+
+const logoutForm = document.querySelector('form[action="/logout"]');
+if (logoutForm) {
+  logoutForm.addEventListener('submit', () => {
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* private mode */ }
+  });
+}
+
+setInterval(async () => {
+  try {
+    const response = await fetch('/api/events', { headers: requestHeaders() });
+    if (!response.ok) return;
+    const data = await response.json();
+    renderBoot(data.boot);
+    renderEvents(data.events);
+  } catch (_) {
+    /* retry on the next tick */
+  }
+}, 5000);
+
+load().catch(() => toast('could not load state', true));
+</script>
+</body>
+</html>
