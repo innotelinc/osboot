@@ -19,8 +19,8 @@ OUT=${OUT:-$HERE/../assets/ipxe.efi}
 # EMBED: an iPXE script to embed instead of the generated one (check-tls-path.sh
 # uses it to point the same build at a host that really serves a script).
 EMBED=${EMBED:-}
-# TRUST: `none` builds with an empty trust store, which is how the TLS check
-# proves the roots are doing the work. Otherwise a PEM file, default curated.
+# TRUST: a PEM file to pin instead of the fetched pins. The TLS check passes an
+# unrelated certificate here to prove the pins are what let the handshake pass.
 TRUST=${TRUST:-curated}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -63,9 +63,6 @@ fi
 HOSTS=${TRUST_HOSTS:-$BOOT_DOMAIN deb.debian.org download.rockylinux.org repo.almalinux.org releases.ubuntu.com github.com raw.githubusercontent.com mirrors.kernel.org}
 trust_arg=""
 case "$TRUST" in
-  none)
-    say "trust: none (deliberately empty store)"
-    ;;
   curated)
     pins=""
     seen=" "
