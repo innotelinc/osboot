@@ -205,7 +205,9 @@ function debianPreseed(profile, config, hostname) {
     'd-i clock-setup/ntp boolean true',
     // A machine with several disks would stop at partman's disk chooser and wait
     // for a human, so preselect the first usable disk before partitioning starts.
-    'd-i partman/early_command string debconf-set partman-auto/disk "$(list-devices disk | head -n1)"',
+    // Read /sys directly rather than shelling out to `list-devices disk`, which
+    // spawns pvs and mdadm and buries its answer in device-mapper noise.
+    'd-i partman/early_command string debconf-set partman-auto/disk "$(for d in /sys/block/vd* /sys/block/sd* /sys/block/nvme*n*; do [ -e "$d/device" ] || continue; echo /dev/${d##*/}; break; done)"',
     `d-i partman-auto/method string ${config.layout === 'lvm' ? 'lvm' : 'regular'}`,
     'd-i partman-lvm/device_remove_lvm boolean true',
     'd-i partman-md/device_remove_md boolean true',

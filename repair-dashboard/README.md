@@ -275,6 +275,35 @@ are installed it also validates each kickstart and the preseed with them. `PUBLI
 `https://` answer URLs behind the proxy, and that a plain http boot still does. Point it at a staging instance: it arms
 profiles, so a machine that network boots meanwhile would be wiped.
 
+## Check a whole install under QEMU
+
+`scripts/check-debian-install.sh` is the end-to-end counterpart to the URL checks:
+it builds the plain-http bootloader, boots it under UEFI (QEMU + OVMF), and lets
+debian-installer run the armed profile to the end. Passing means the panel logged
+the `/boot.ipxe` fetch from iPXE, debian-installer fetched
+`/answers/debian-13/preseed.cfg` over the same hop, the preseed ran without a
+single prompt left waiting, the installer asked for its reboot, and the installed
+disk then booted its own GRUB and kernel. The installed machine is left running so
+you can look at its login prompt in the screendump it saves.
+
+```bash
+cd repair-dashboard
+BASE_URL=http://127.0.0.1:3000 ADMIN_TOKEN=… ./scripts/check-debian-install.sh
+```
+
+Two QEMU details it has to get right, both found by running a real installer:
+
+* The guest fetches the answers at `http://10.0.2.2:<port>` — slirp's host
+  loopback, which is also the gateway d-i is handed by DHCP. A `guestfwd` on
+  another address inside the subnet works for iPXE but not for the installer's
+  fetch, which then silently never happens.
+* partman stalls forever on the ESP when it is a QEMU `fat:rw:` stick, because
+  parted probes that pseudo-filesystem and never gets an answer. The script
+  unplugs the stick with `device_del` once the kernel and initrd are loaded, so
+  the installer only ever sees the target disk.
+
+It arms the panel while it runs, so point it at a staging instance.
+
 ## Check the https path under QEMU
 
 `scripts/check-tls-path.sh` does not take the pins on faith. It builds the

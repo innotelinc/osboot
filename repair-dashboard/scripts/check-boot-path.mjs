@@ -161,7 +161,11 @@ for (const profile of catalog.list()) {
     const minimum = file === 'meta-data' ? 24 : 200;
     if (answer.body.length < minimum) fail(id, `${file} is only ${answer.body.length} bytes`);
     if (/\r/.test(answer.body)) fail(id, `${file} has CRLF line endings`);
-    if (/\$\{/.test(answer.body)) fail(id, `${file} still has an unexpanded placeholder`);
+    // Template values look like ${hostname} or ${config.user}; shell parameter
+    // expansion in a preseed command (${disk##*/}) carries an operator and is fine.
+    if (/\$\{[A-Za-z_][A-Za-z0-9_.]*\}/.test(answer.body)) {
+      fail(id, `${file} still has an unexpanded placeholder`);
+    }
     // meta-data is only instance-id and local-hostname; the keys live in user-data.
     if (file !== 'meta-data') {
       for (const key of keys) {
