@@ -1,0 +1,5 @@
+#!ipxe
+# Fetched over https by check-tls-path.sh. Reaching this line means iPXE accepted
+# the certificate, so the script reports which way the handshake went to the
+# check's local listener. 10.0.2.2 is the host as seen from QEMU's user network.
+chain http://10.0.2.2:8899/tls-ok

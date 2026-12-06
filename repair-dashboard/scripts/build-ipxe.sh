@@ -16,12 +16,18 @@ IPXE_REF=${IPXE_REF:-v2.0.0}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 2)}
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$HERE/../assets/ipxe.efi}
+# EMBED: an iPXE script to embed instead of the generated one (check-tls-path.sh
+# uses it to point the same build at a host that really serves a script).
+EMBED=${EMBED:-}
+# TRUST: `none` builds with an empty trust store, which is how the TLS check
+# proves the roots are doing the work. Otherwise a PEM file, default curated.
+TRUST=${TRUST:-curated}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 say() { printf '  %s\n' "$*"; }
 
-for tool in git make gcc perl curl openssl; do
+for tool in git make gcc perl curl openssl awk; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
 done
 
@@ -29,9 +35,14 @@ say "ipxe: $IPXE_REF"
 git clone --depth 1 --branch "$IPXE_REF" https://github.com/ipxe/ipxe.git "$WORK/ipxe" >/dev/null 2>&1 ||
   { echo "could not clone ipxe at ref $IPXE_REF" >&2; exit 1; }
 
-# Keep this script free of anything the bootloader cannot do: no menus, no
-# prompts, and a local-disk boot when the dashboard cannot be reached.
-cat > "$WORK/embed.ipxe" <<EOF
+if [ -n "$EMBED" ]; then
+  [ -s "$EMBED" ] || { echo "EMBED file $EMBED is missing or empty" >&2; exit 1; }
+  cp "$EMBED" "$WORK/embed.ipxe"
+  say "embedded script: $EMBED (as given)"
+else
+  # Keep this script free of anything the bootloader cannot do: no menus, no
+  # prompts, and a local-disk boot when the dashboard cannot be reached.
+  cat > "$WORK/embed.ipxe" <<EOF
 #!ipxe
 echo network repair bootloader
 dhcp || goto offline
@@ -40,28 +51,52 @@ chain ${SCHEME}://${BOOT_DOMAIN}/boot.ipxe || goto offline
 echo network repair: ${BOOT_DOMAIN} unreachable, booting the local disk
 sanboot --no-describe --drive 0x80 || exit 0
 EOF
-say "chain url: ${SCHEME}://${BOOT_DOMAIN}/boot.ipxe"
+  say "chain url: ${SCHEME}://${BOOT_DOMAIN}/boot.ipxe"
+fi
 
-# iPXE ships an empty trust store, so every https download would fail. These
-# roots cover the dashboard (Let's Encrypt via the Coolify proxy), Debian's
-# mirrors (Let's Encrypt) and the GitHub release URLs (Sectigo, then Let's
-# Encrypt for the redirect target).
-curl -fsSL https://curl.se/ca/cacert.pem -o "$WORK/cacert.pem"
-awk -v dir="$WORK" '/BEGIN CERTIFICATE/{n++} {print > sprintf("%s/cert-%03d.pem", dir, n)}' "$WORK/cacert.pem"
-: > "$WORK/trust.pem"
-for cert in "$WORK"/cert-*.pem; do
-  subject=$(openssl x509 -noout -subject -in "$cert" 2>/dev/null || true)
-  case "$subject" in
-    *"ISRG Root X1"* | *"Sectigo Public Server Authentication Root R46"* | *"USERTrust RSA"*)
-      cat "$cert" >> "$WORK/trust.pem"
-      say "trust: $subject"
-      ;;
-  esac
-done
-[ -s "$WORK/trust.pem" ] || { echo "no trust roots found in the Mozilla bundle" >&2; exit 1; }
+# iPXE ships an empty trust store, so every https download would fail. Each root
+# here is one a catalog URL actually chains to, checked with openssl against the
+# host's presented chain:
+#   ISRG Root X1   the panel (Let's Encrypt via the Coolify proxy), deb.debian.org,
+#                  releases.ubuntu.com, download.rockylinux.org, GitHub's raw host
+#   USERTrust ECC  github.com: Sectigo DV E36 <- Sectigo Root E46 <- USERTrust ECC
+#   Starfield G2   repo.almalinux.org: Certainly Intermediate R1 <- Starfield G2
+# USERTrust RSA anchors no catalog host, so it stays out.
+ROOTS="ISRG Root X1|USERTrust ECC Certification Authority|Starfield Root Certificate Authority - G2"
+trust_arg=""
+case "$TRUST" in
+  none)
+    say "trust: none (deliberately empty store)"
+    ;;
+  curated)
+    curl -fsSL https://curl.se/ca/cacert.pem -o "$WORK/cacert.pem"
+    awk -v dir="$WORK" '/BEGIN CERTIFICATE/{n++} {print > sprintf("%s/cert-%03d.pem", dir, n)}' "$WORK/cacert.pem"
+    : > "$WORK/trust.pem"
+    IFS='|' read -r -a wanted <<< "$ROOTS"
+    for cert in "$WORK"/cert-*.pem; do
+      subject=$(openssl x509 -noout -subject -in "$cert" 2>/dev/null || true)
+      for want in "${wanted[@]}"; do
+        case "$subject" in
+          *"$want"*)
+            cat "$cert" >> "$WORK/trust.pem"
+            say "trust: $want"
+            break
+            ;;
+        esac
+      done
+    done
+    [ -s "$WORK/trust.pem" ] || { echo "no trust roots found in the Mozilla bundle" >&2; exit 1; }
+    trust_arg="TRUST=$WORK/trust.pem"
+    ;;
+  *)
+    [ -s "$TRUST" ] || { echo "TRUST file $TRUST is missing or empty" >&2; exit 1; }
+    say "trust: $TRUST (as given)"
+    trust_arg="TRUST=$TRUST"
+    ;;
+esac
 
 say "building ipxe.efi (${JOBS} jobs) ..."
 make -C "$WORK/ipxe/src" -j"$JOBS" bin-x86_64-efi/ipxe.efi \
-  EMBED="$WORK/embed.ipxe" TRUST="$WORK/trust.pem" >/dev/null
+  EMBED="$WORK/embed.ipxe" $trust_arg >/dev/null
 install -m 0644 "$WORK/ipxe/src/bin-x86_64-efi/ipxe.efi" "$OUT"
 say "wrote $OUT ($(wc -c < "$OUT") bytes)"
