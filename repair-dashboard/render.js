@@ -26,32 +26,22 @@ function media(profile, config) {
 }
 
 /**
- * Deterministic, readable hostname per machine: last four MAC hex characters,
- * else the last two IPv4 octets, else a hash of the address.
+ * Deterministic, readable hostname per machine: the last two IPv4 octets, else the
+ * tail of the address. The installer never sees the MAC (nothing here speaks DHCP).
  */
 function hostnameFor(config, client) {
   const prefix = (config.hostnamePrefix || 'repair').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 31) || 'repair';
-  const mac = String((client && client.mac) || '').replace(/[^a-fA-F0-9]/g, '').toLowerCase();
+  const ip = String((client && client.ip) || '').replace(/^::ffff:/, '');
+  const octets = ip.split('.');
   let suffix = '';
-  if (mac.length >= 4) {
-    suffix = mac.slice(-4);
-  } else {
-    const ip = String((client && client.ip) || '').replace(/^::ffff:/, '');
-    const octets = ip.split('.');
-    if (octets.length === 4 && octets.every((part) => /^\d{1,3}$/.test(part))) {
-      suffix = `${Number(octets[2])}-${Number(octets[3])}`;
-    } else if (ip) {
-      suffix = ip.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toLowerCase();
-    }
-    if (!suffix) suffix = crypto.randomBytes(2).toString('hex');
+  if (octets.length === 4 && octets.every((part) => /^\d{1,3}$/.test(part))) {
+    suffix = `${Number(octets[2])}-${Number(octets[3])}`;
+  } else if (ip) {
+    suffix = ip.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toLowerCase();
   }
+  if (!suffix) suffix = crypto.randomBytes(2).toString('hex');
   const hostname = `${prefix}-${suffix}`.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 63);
   return hostname || 'repair-0000';
-}
-
-function kernelArgs(config) {
-  const args = String(config.extraKernelArgs || '').trim();
-  return args ? ` ${args}` : '';
 }
 
 function fallbacks() {
@@ -71,7 +61,8 @@ function fallbacks() {
 
 function bootScript(profile, config, baseUrl, hostname) {
   const m = media(profile, config);
-  const extra = kernelArgs(config);
+  const extraArgs = String(config.extraKernelArgs || '').trim();
+  const extra = extraArgs ? ` ${extraArgs}` : '';
   const answerBase = `${baseUrl}/answers/${profile.id}`;
   const head = [
     '#!ipxe',
@@ -307,5 +298,4 @@ module.exports = {
   idleScript,
   answerFiles,
   hostnameFor,
-  media,
 };

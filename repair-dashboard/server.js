@@ -232,7 +232,6 @@ function clientOf(req) {
   const address = forwarded || String(req.socket.remoteAddress || '');
   return {
     ip: address.replace(/^::ffff:/, ''),
-    mac: '',
     ua: String(req.headers['user-agent'] || '').slice(0, 180),
   };
 }
