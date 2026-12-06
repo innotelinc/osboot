@@ -2,7 +2,8 @@
 # and /ipxe.efi is served without anyone having to copy a binary around.
 FROM debian:13-slim AS bootloader
 
-ARG BOOT_DOMAIN=boot.innotel.tech
+ARG BOOT_DOMAIN=pxe.innotel.tech
+ARG SCHEME=http
 ARG IPXE_REF=v2.0.0
 
 RUN apt-get update \
@@ -11,7 +12,8 @@ RUN apt-get update \
 
 COPY scripts/build-ipxe.sh /tmp/build-ipxe.sh
 
-RUN BOOT_DOMAIN="$BOOT_DOMAIN" IPXE_REF="$IPXE_REF" OUT=/tmp/ipxe.efi bash /tmp/build-ipxe.sh
+RUN BOOT_DOMAIN="$BOOT_DOMAIN" SCHEME="$SCHEME" IPXE_REF="$IPXE_REF" \
+    OUT=/tmp/ipxe.efi bash /tmp/build-ipxe.sh
 
 FROM node:22-alpine
 

@@ -246,6 +246,22 @@ function baseUrlFor(req) {
   return `${proto}://${host}`;
 }
 
+/**
+ * Base URL for the installer's answer files.
+ *
+ * Machines fetch /boot.ipxe over plain http from an internal name, but the
+ * installer should pull its answers over https: it has a real certificate store
+ * and the answers describe the whole install. PUBLIC_HOST (or a base URL set in
+ * the panel) is that public origin; without one, fall back to the request.
+ */
+function answerBaseFor(req) {
+  const configured = store.get().baseUrl;
+  if (configured) return configured;
+  const publicHost = (process.env.PUBLIC_HOST || '').trim().replace(/\/+$/, '');
+  if (publicHost) return /^https?:\/\//.test(publicHost) ? publicHost : `https://${publicHost}`;
+  return baseUrlFor(req);
+}
+
 function gate() {
   const config = store.get();
   const profile = config.profile ? catalog.findProfile(config.profile) : null;
@@ -401,7 +417,7 @@ async function handle(req, res) {
     const client = clientOf(req);
     const hostname = render.hostnameFor(state.config, client);
     const script = state.armed
-      ? render.bootScript(state.profile, state.config, baseUrlFor(req), hostname)
+      ? render.bootScript(state.profile, state.config, answerBaseFor(req), hostname)
       : render.idleScript(state.reason);
     store.logEvent({
       stage: state.armed ? 'boot' : 'idle',

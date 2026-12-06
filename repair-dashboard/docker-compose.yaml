@@ -2,23 +2,32 @@
 #
 #   1. Base directory: repair-dashboard
 #   2. Docker Compose location: repair-dashboard/docker-compose.yaml
-#   3. Domains: service "repair", port 3000, https://boot.innotel.tech
-#   4. Environment: ADMIN_TOKEN (32 random hex bytes); optional SITE_NAME
+#   3. Domains: service "repair", port 3000 — https://boot.innotel.tech (panel,
+#      answer files) and http://pxe.innotel.tech (machines; keep it off the
+#      https redirect)
+#   4. Environment: ADMIN_TOKEN, PUBLIC_HOST=boot.innotel.tech (keeps the
+#      installer's answers on https); optional SITE_NAME
 #
-# Coolify's proxy terminates TLS and routes boot.innotel.tech to port 3000
-# inside the container, so no ports are published on the host.
+# Coolify's proxy routes both names to port 3000 inside the container —
+# https://boot.innotel.tech for the panel and answers, http://pxe.innotel.tech
+# for the machines — so no ports are published on the host.
 services:
   repair:
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        # Baked into the bootloader: change it and redeploy to rebuild iPXE.
-        BOOT_DOMAIN: ${BOOT_DOMAIN:-boot.innotel.tech}
+        # Baked into the bootloader: change either and redeploy to rebuild iPXE.
+        # http to the internal pxe name by default; SCHEME=https opts into TLS.
+        BOOT_DOMAIN: ${BOOT_DOMAIN:-pxe.innotel.tech}
+        SCHEME: ${SCHEME:-http}
     restart: unless-stopped
     # PORT, HOST, DATA_DIR and the health check come from the image.
     environment:
       SITE_NAME: ${SITE_NAME:-network repair}
+      # Installer answers are built from this https origin, even though machines
+      # fetch /boot.ipxe over plain http from the pxe name.
+      PUBLIC_HOST: ${PUBLIC_HOST:-boot.innotel.tech}
       # The panel refuses to sign in without this; set it in Coolify.
       ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN to 32 random hex bytes}
     expose:

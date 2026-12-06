@@ -227,6 +227,18 @@ if (publicHost) {
   const script = await publicOriginScript(publicHost);
   if (script.includes(`https://${publicHost}/answers/`)) ok(`script points answers at https://${publicHost}`);
   else fail('public', `script does not use https://${publicHost}/answers/ behind the proxy`);
+  // Machines fetch /boot.ipxe over plain http from the pxe name, and the
+  // installer's answers have to stay on https regardless.
+  const plain = await fetchAsClient(`${BASE}/boot.ipxe`);
+  if (!/^kernel /m.test(plain.body)) {
+    skip('plain http boot: nothing was armed at that moment');
+  } else if (plain.body.includes(`http://${publicHost}/answers/`)) {
+    fail('public', 'a plain http boot handed the installer http answer URLs');
+  } else if (plain.body.includes(`https://${publicHost}/answers/`)) {
+    ok(`plain http boot still points answers at https://${publicHost}`);
+  } else {
+    fail('public', 'a plain http boot points the answers at neither origin');
+  }
 } else {
   console.log('  skip set PUBLIC_HOST (or a base URL in the panel) to check the proxy-rendered URLs');
 }

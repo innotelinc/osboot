@@ -34,7 +34,7 @@ live before being committed.
 1. Admin opens the panel, picks the OS, adds an SSH public key, presses
    **save & arm** for a window (or until disarmed).
 2. The broken machine boots over the network (UEFI HTTP Boot or PXE, see below).
-3. DHCP hands it `http://boot.innotel.tech/ipxe.efi`.
+3. DHCP hands it `http://pxe.innotel.tech/ipxe.efi`.
 4. iPXE loads `/menu.ipxe`, which immediately chains `/boot.ipxe`.
 5. `/boot.ipxe` fetches the selected kernel and initrd, with the autoinstall /
    preseed / kickstart arguments.
@@ -66,17 +66,20 @@ State lives in `data/` (`config.json`, `boot-events.ndjson`) and is gitignored.
 
 The image is `repair-dashboard/Dockerfile` and the compose resource is
 `repair-dashboard/docker-compose.yaml`; nothing else in this repository changes.
-The image compiles its own bootloader with `https://boot.innotel.tech` baked in,
-so `/ipxe.efi` works on the first deploy.
+The image compiles its own bootloader with `http://pxe.innotel.tech/boot.ipxe`
+baked in, so `/ipxe.efi` works on the first deploy.
 
 **Compose resource (what deploy.innotel.us runs)**
 
 1. Coolify → **+ New** → **Docker Compose**, repository `innotelinc/osboot`,
    branch `development`, base directory `repair-dashboard`, compose location
    `repair-dashboard/docker-compose.yaml`.
-2. **Domains** → *Add domain* → service `repair`, protocol `https`, hostname
-   `boot.innotel.tech`, internal port `3000`.
-3. **Environment** → `ADMIN_TOKEN` (32 random hex bytes); optional `SITE_NAME`.
+2. **Domains** → *Add domain* twice, both to service `repair`, port `3000`:
+   `https` `boot.innotel.tech` (panel, answer files) and `http`
+   `pxe.innotel.tech` (machines — it must not be redirected to https).
+3. **Environment** → `ADMIN_TOKEN` (32 random hex bytes),
+   `PUBLIC_HOST=boot.innotel.tech` (keeps the answers on https); optional
+   `SITE_NAME`.
 4. Deploy.
 
 **Dockerfile resource (one container, no compose)**
@@ -84,14 +87,17 @@ so `/ipxe.efi` works on the first deploy.
 1. Add the repository as a resource, **Dockerfile** build pack.
 2. Base directory `repair-dashboard`, Dockerfile `repair-dashboard/Dockerfile`.
 3. Port `3000`, health check path `/healthz`.
-4. Domain `https://boot.innotel.tech` (Coolify's proxy terminates TLS).
+4. Domains: `https://boot.innotel.tech` (panel) and `http://pxe.innotel.tech`
+   (machines).
 5. Persistent storage: mount a volume at `/app/data` so the armed profile, SSH
    keys and boot log survive redeploys.
-6. Environment: `ADMIN_TOKEN` and `SITE_NAME`. Deploy.
+6. Environment: `ADMIN_TOKEN`, `PUBLIC_HOST=boot.innotel.tech`, `SITE_NAME`.
+   Deploy.
 
-The `BOOT_DOMAIN` build argument defaults to `boot.innotel.tech` and is baked
-into the bootloader: serving the panel under another name means changing that
-argument and redeploying, not just editing the domain.
+The `BOOT_DOMAIN` (default `pxe.innotel.tech`) and `SCHEME` (default `http`)
+build arguments are baked into the bootloader: pointing machines at another name,
+or turning on TLS, means changing those arguments and redeploying — not just
+editing a domain in the proxy.
 
 Nothing is published to Coolify from this repository automatically; those steps
 run on i4.
@@ -104,33 +110,27 @@ or editing the resource is therefore a browser job, and scripted deploys need a
 Coolify API token *plus* an Authentik bypass for `/api/v1/*`, or the token is
 redirected like any other request.
 
-Coolify's proxy issues the `boot.innotel.tech` certificate itself (Let's
-Encrypt), which the bootloader trusts. If you serve the panel with a certificate
-from another CA, add that root to the trust list in `scripts/build-ipxe.sh`.
+Coolify's proxy issues the `boot.innotel.tech` certificate (Let's Encrypt), which
+the *installer* trusts for its answer files. The bootloader does not depend on it:
+machines fetch `/boot.ipxe` over http from the `pxe` name.
 
-### DNS for `boot.innotel.tech`
+### DNS for the two names
 
-At the DNS host for `innotel.tech`:
+Machines and admins use different names, because they need different transports:
 
-| type | name | value | notes |
-|------|------|-------|-------|
-| A | `boot` | i4 public IPv4 | required |
-| AAAA | `boot` | i4 public IPv6 | optional, add if clients are IPv6 |
+| type | name | value | serves |
+|------|------|-------|--------|
+| A | `pxe` | i4 LAN address | `http://pxe.innotel.tech` — `/ipxe.efi`, `/menu.ipxe`, `/boot.ipxe` |
+| A | `boot` | i4 public IPv4 | `https://boot.innotel.tech` — the panel and the answer files |
 
-If the zone is on Cloudflare, keep this record **DNS only** (grey cloud). A
-proxied record sits behind Cloudflare's edge, which adds nothing here and hides
-the origin from LAN clients. Ports 80 and 443 must reach i4 so Coolify can issue
-the certificate and serve the panel.
+Point `pxe` at whatever address the machines reach (a LAN address is normal; a
+public one if you also repair machines from elsewhere). If the machines resolve
+names through a DNS server you control, a local `pxe.innotel.tech. A 192.168.1.10`
+record is enough and keeps working with the uplink down.
 
-For a site that must work with no internet at all, override the name locally on
-your DNS server instead of changing the public record:
-
-```
-boot.innotel.tech.  A  192.168.1.10
-```
-
-Then every machine on that LAN resolves the name to the repair server, including
-when the uplink is down.
+`boot` stays public: Coolify issues its certificate there, and ports 80/443 must
+reach i4 for that. If the zone is on Cloudflare, keep both records **DNS only**
+(grey cloud); a proxied record hides the origin and adds nothing here.
 
 ## DHCP: handing machines to the dashboard
 
@@ -144,18 +144,17 @@ starts. On `dnsmasq`:
 
 ```
 dhcp-vendorclass=set:httpclient,HTTPClient
-dhcp-option=tag:httpclient,option:bootfile-name,http://boot.innotel.tech/ipxe.efi
+dhcp-option=tag:httpclient,option:bootfile-name,http://pxe.innotel.tech/ipxe.efi
 ```
 
 **Classic PXE.** Serve `ipxe.efi` / `undionly.kpxe` over TFTP as `filename` and
-set `next-server` to `boot.innotel.tech`; iPXE then chains `/menu.ipxe` itself
-over HTTPS.
+set `next-server` to `pxe.innotel.tech`; iPXE then chains `/menu.ipxe` itself.
 
 **Machines already running netboot.xyz iPXE.** Point them at the dashboard
 instead of the netboot.xyz menu:
 
 ```
-chain --autofree https://boot.innotel.tech/menu.ipxe
+chain --autofree http://pxe.innotel.tech/menu.ipxe
 ```
 
 ## Build the bootloader from this repository
@@ -164,29 +163,44 @@ chain --autofree https://boot.innotel.tech/menu.ipxe
 straight to this dashboard:
 
 ```bash
-BOOT_DOMAIN=boot.innotel.tech ./scripts/build-ipxe.sh   # writes assets/ipxe.efi
+./scripts/build-ipxe.sh   # writes assets/ipxe.efi, chaining http://pxe.innotel.tech/boot.ipxe
 ```
 
-It pins iPXE `v2.0.0`, bakes in `https://boot.innotel.tech/boot.ipxe`, and boots
-the local disk when the dashboard cannot be reached. The Docker image runs the
-same script at build time, so a deploy serves `/ipxe.efi` with no manual copy.
+It pins iPXE `v2.0.0` and boots the local disk when the dashboard cannot be
+reached. The Docker image runs the same script at build time, so a deploy serves
+`/ipxe.efi` with no manual copy.
 
-TLS needs a word, because it is not a root store. iPXE's `TRUST=` is a list of
-SHA-256 fingerprints, and one only counts when a certificate carrying it appears
-in the chain the server sends: a self-signed root the server omits validates
-nothing. So the script connects to each host it has to trust (`BOOT_DOMAIN` plus
-the catalog mirrors, override with `TRUST_HOSTS`) and pins the certificate that
-host presents at the top of its chain. In practice: the Let's Encrypt hosts share
-`ISRG Root YR`, `repo.almalinux.org` pins `Certainly Intermediate R1`, and
-`github.com` pins `Sectigo Public Server Authentication Root E46`.
+**The boot hop is plain http by default**, to an internal name:
 
-Two consequences:
+```bash
+./scripts/build-ipxe.sh                                             # http://pxe.innotel.tech/boot.ipxe
+SCHEME=https BOOT_DOMAIN=boot.innotel.tech ./scripts/build-ipxe.sh  # opt into TLS
+```
 
-- Pins are fetched at build time, so a rotated chain needs a rebuild. In
-  particular `boot.innotel.tech` did not resolve when this was written, so the
-  panel's own chain is not pinned yet: rebuild once the DNS record is live.
-- `scripts/check-tls-path.sh` boots the built binary and proves a handshake
-  actually goes through, rather than trusting that the pins were baked.
+http is the durable choice here. DHCP and TFTP are unauthenticated anyway, so
+whoever can intercept the boot script can also spoof the DHCP reply that points
+at it; `/boot.ipxe` holds no secret (media URLs, and answer URLs that are gated by
+the arming window rather than by a password); and public-CA pinning breaks
+silently when a chain rotates, the failure mode being a machine that quietly
+boots its old disk and never gets repaired. Reach for `SCHEME=https` when the hop
+crosses a network you do not control.
+
+The installer's answers stay **https** either way: the dashboard builds those
+URLs from `PUBLIC_HOST` (or a base URL set in the panel), and installers have a
+real certificate store. Set `PUBLIC_HOST=boot.innotel.tech` in the deploy, or the
+answers follow the http request and go out unencrypted too.
+
+Pins are baked in both modes, because iPXE loads the kernel and initrd itself and
+the catalog points Rocky, Alma, Fedora and Ubuntu media at https (Debian's is
+http). iPXE has no root store — `TRUST=` is a list of SHA-256 fingerprints, and
+one only counts when a certificate carrying it appears in the chain the server
+sends: a self-signed root the server omits validates nothing. So the script
+connects to each media host (plus `BOOT_DOMAIN` in https mode) and pins the
+certificate that host presents at the top of its chain: the Let's Encrypt hosts
+share `ISRG Root YR`, `repo.almalinux.org` presents `Certainly Intermediate R1`,
+`github.com` `Sectigo Public Server Authentication Root E46`. Pins are fetched at
+build time, so a rotated chain needs a rebuild. `scripts/check-tls-path.sh` boots
+the built binary and proves a handshake actually goes through.
 
 `assets/ipxe.efi` is not committed; locally, run the script above. Until you do,
 `/ipxe.efi` answers 404 with these instructions.
@@ -257,8 +271,8 @@ BASE_URL=https://boot.innotel.tech ADMIN_TOKEN=… node scripts/check-boot-path.
 
 It exits non-zero on a finding, and when `ksvalidator` or `debconf-set-selections`
 are installed it also validates each kickstart and the preseed with them. `PUBLIC_HOST`
-(or a base URL set in the panel) adds a check that the script hands the installer
-`https://` answer URLs behind the proxy. Point it at a staging instance: it arms
+(or a base URL set in the panel) adds checks that the script hands the installer
+`https://` answer URLs behind the proxy, and that a plain http boot still does. Point it at a staging instance: it arms
 profiles, so a machine that network boots meanwhile would be wiped.
 
 ## Check the https path under QEMU
@@ -322,8 +336,9 @@ would say nothing about the handshake.
 
 - DHCP and TFTP are not part of this service; `dnsmasq.conf.example` is a bridge,
   not a managed component.
-- Clients must be able to reach `boot.innotel.tech` (or the LAN IP you put in local
-  DNS), and the installers need the distro mirrors unless you override them.
+- Clients must be able to reach `pxe.innotel.tech` (or the LAN IP you put in
+  local DNS), and the installers need the distro mirrors unless you override
+them.
 - Each RHEL-family profile names the comps environment its tree ships
   (`minimal-environment` for Rocky/Alma, `server-product-environment` for Fedora).
   If a release renames it, the install aborts instead of producing a half system.

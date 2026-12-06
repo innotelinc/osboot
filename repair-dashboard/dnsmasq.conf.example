@@ -10,20 +10,20 @@ bogus-priv
 #     The firmware downloads the iPXE binary over HTTP, iPXE fetches /menu.ipxe
 #     and installs without a prompt.
 dhcp-vendorclass=set:httpclient,HTTPClient
-dhcp-option=tag:httpclient,option:bootfile-name,http://boot.innotel.tech/ipxe.efi
+dhcp-option=tag:httpclient,option:bootfile-name,http://pxe.innotel.tech/ipxe.efi
 
 # 1B. Classic UEFI PXE over TFTP: hand out iPXE, then iPXE chains over HTTP.
 dhcp-match=set:efi64,option:client-arch,7
 dhcp-match=set:efi64,option:client-arch,9
-dhcp-boot=tag:efi64,tag:!httpclient,ipxe.efi,boot.innotel.tech
+dhcp-boot=tag:efi64,tag:!httpclient,ipxe.efi,pxe.innotel.tech
 
 # 1C. Legacy PCBIOS PXE.
-dhcp-boot=tag:!efi64,tag:!httpclient,undionly.kpxe,boot.innotel.tech
+dhcp-boot=tag:!efi64,tag:!httpclient,undionly.kpxe,pxe.innotel.tech
 
 # 1D. iPXE clients that already know they are iPXE: send them straight to the
 #     dashboard so they skip the binary round trip.
 dhcp-userclass=set:ipxe,iPXE
-dhcp-boot=tag:ipxe,http://boot.innotel.tech/boot.ipxe
+dhcp-boot=tag:ipxe,http://pxe.innotel.tech/boot.ipxe
 
 # Keep serving the usual LAN network.
 dhcp-range=192.168.1.100,192.168.1.200,255.255.255.0,12h
