@@ -1,0 +1,75 @@
+name: Repair dashboard
+
+on:
+  pull_request:
+    paths:
+      - 'repair-dashboard/**'
+      - '.github/workflows/repair-dashboard.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boot-path:
+    name: Boot path for every profile
+    runs-on: ubuntu-latest
+    env:
+      LOG: /tmp/repair-dashboard.log
+    defaults:
+      run:
+        working-directory: repair-dashboard
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      # The dashboard itself has no dependencies; node comes with the runner.
+      - name: Install the answer-file validators
+        run: pip install --disable-pip-version-check pykickstart==3.78 # renovate: datasource=pypi depName=pykickstart
+
+      # The check script skips a validator it cannot find, so a missing one would
+      # let a broken answer file pass. Fail here instead.
+      - name: Require the validators to be present
+        run: |
+          missing=0
+          for tool in ksvalidator debconf-set-selections; do
+            if command -v "$tool" > /dev/null 2>&1; then
+              echo "$tool: $(command -v "$tool")"
+            else
+              echo "::error::$tool is missing, so its answer files would go unvalidated"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Start the dashboard
+        env:
+          HOST: 127.0.0.1
+          PORT: '3000'
+          ADMIN_TOKEN: ci-token
+        run: |
+          setsid node server.js > "$LOG" 2>&1 < /dev/null &
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/healthz > /dev/null; then
+              echo "dashboard answered on attempt $attempt"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the dashboard did not answer on /healthz within 30s"
+          cat "$LOG"
+          exit 1
+
+      - name: Check the boot path
+        env:
+          BASE_URL: http://127.0.0.1:3000
+          ADMIN_TOKEN: ci-token
+          PUBLIC_HOST: boot.innotel.tech
+        run: node scripts/check-boot-path.mjs
+
+      - name: Show the server log
+        if: failure()
+        run: cat "$LOG"
