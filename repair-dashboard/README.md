@@ -277,30 +277,49 @@ profiles, so a machine that network boots meanwhile would be wiped.
 
 ## Check a whole install under QEMU
 
-`scripts/check-debian-install.sh` is the end-to-end counterpart to the URL checks:
-it builds the plain-http bootloader, boots it under UEFI (QEMU + OVMF), and lets
-debian-installer run the armed profile to the end. Passing means the panel logged
-the `/boot.ipxe` fetch from iPXE, debian-installer fetched
-`/answers/debian-13/preseed.cfg` over the same hop, the preseed ran without a
-single prompt left waiting, the installer asked for its reboot, and the installed
-disk then booted its own GRUB and kernel. The installed machine is left running so
-you can look at its login prompt in the screendump it saves.
+`scripts/check-install.sh` is the end-to-end counterpart to the URL checks: it
+builds the plain-http bootloader, boots it under UEFI (QEMU + OVMF), and lets the
+armed profile's installer run to the end. Passing means the built loader chained to
+`http://10.0.2.2:<port>/boot.ipxe`, the installer fetched `/answers/<profile>/…`
+over that same hop, the answer file ran without a single prompt left waiting, the
+installer rebooted on its own, and the installed disk then booted its own
+bootloader and kernel. The installed machine is left running so you can look at
+its login prompt in the screendump it saves.
+
+`PROFILE` picks the catalog entry (default `debian-13`) and the family decides how
+the run is judged:
+
+| family | answers | finished when | installed system proves it on serial with |
+|--------|---------|---------------|------------------------------------------|
+| debian | `preseed.cfg` | d-i asks for its reboot | `Loading Linux` (grub-installer keeps `console=`) |
+| rhel | `ks.cfg` | the guest reboots | `Linux version` |
+| ubuntu | `user-data` | the guest reboots | `Linux version` |
+
+Anaconda does not carry the installer's `console=` into the installed system the
+way d-i does, so the kickstart hands the operator's console arguments to the
+bootloader itself; without that a headless Rocky machine comes back with no
+serial console at all.
 
 ```bash
 cd repair-dashboard
-BASE_URL=http://127.0.0.1:3000 ADMIN_TOKEN=… ./scripts/check-debian-install.sh
+BASE_URL=http://127.0.0.1:3000 ADMIN_TOKEN=… ./scripts/check-install.sh
+PROFILE=rocky-9 INSTALL_TIMEOUT=3600 ./scripts/check-install.sh
+SECOND_DISK=4 ./scripts/check-install.sh   # a second disk: partitioning must not ask
 ```
 
-Two QEMU details it has to get right, both found by running a real installer:
+Three QEMU details it has to get right, all found by running a real installer:
 
 * The guest fetches the answers at `http://10.0.2.2:<port>` — slirp's host
   loopback, which is also the gateway d-i is handed by DHCP. A `guestfwd` on
   another address inside the subnet works for iPXE but not for the installer's
   fetch, which then silently never happens.
-* partman stalls forever on the ESP when it is a QEMU `fat:rw:` stick, because
-  parted probes that pseudo-filesystem and never gets an answer. The script
-  unplugs the stick with `device_del` once the kernel and initrd are loaded, so
-  the installer only ever sees the target disk.
+* Partitioning stalls forever on the ESP when it is a QEMU `fat:rw:` stick,
+  because the installer's filesystem code probes that pseudo-drive and never gets
+  an answer. The script unplugs the stick with `device_del` once the kernel and
+  initrd are loaded, so the installer only ever sees the target disk. (It was
+  this, not the disk list, that first looked like a partman problem.)
+* The installed disk is booted with the NVRAM the installer wrote, because that
+  is the boot entry a real machine keeps after the same install.
 
 It arms the panel while it runs and disarms it on exit, but point it at a staging
 instance anyway: a machine that network boots during the run would be wiped.
@@ -356,8 +375,9 @@ would say nothing about the handshake.
   Where third-party cookies are blocked, a full reload asks for the token again.
 - Use key-only access: the installer locks the account password and enables only
   the SSH keys you paste.
-- Debian installs to the first disk it finds (`list-devices disk | head -n1`) and
-  Ubuntu's layout picks the largest disk, so neither asks which disk to wipe.
+- Debian installs to the first disk the kernel exposes (read from `/sys/block`
+  by the preseed's `partman/early_command`) and Ubuntu's layout picks the largest
+  disk, so neither asks which disk to wipe.
 - Debian needs roughly 10 GB: its EFI scheme reserves about 1 GB for the ESP,
   1 GB for /boot, at least 8 GB for / and room for swap. A smaller disk stops at
   "Unable to satisfy all constraints on the partition" and waits for a human.

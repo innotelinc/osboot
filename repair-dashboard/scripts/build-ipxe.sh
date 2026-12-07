@@ -126,9 +126,10 @@ case "$TRUST" in
     ;;
 esac
 
-# TRUST and EMBED are consumed here: left in the environment, make would treat
-# them as its own and try to load a certificate file by that name.
-unset TRUST EMBED
+# TRUST, EMBED and PROFILE are consumed here: left in the environment, make would
+# treat them as its own (a certificate file by that name, and PROFILE as the
+# profiling target, which turns into a broken compiler define).
+unset TRUST EMBED PROFILE
 say "building ipxe.efi (${JOBS} jobs) ..."
 make -C "$WORK/ipxe/src" -j"$JOBS" bin-x86_64-efi/ipxe.efi \
   EMBED="$WORK/embed.ipxe" $trust_arg >/dev/null

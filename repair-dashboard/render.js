@@ -203,10 +203,11 @@ function debianPreseed(profile, config, hostname) {
     'd-i clock-setup/utc boolean true',
     `d-i time/zone string ${config.timezone}`,
     'd-i clock-setup/ntp boolean true',
-    // A machine with several disks would stop at partman's disk chooser and wait
-    // for a human, so preselect the first usable disk before partitioning starts.
-    // Read /sys directly rather than shelling out to `list-devices disk`, which
-    // spawns pvs and mdadm and buries its answer in device-mapper noise.
+    // partman stops and asks which disk to use as soon as the machine has more
+    // than one, and a repair run has nobody to answer that. Preselect the first
+    // disk the kernel exposes, read straight from /sys: `list-devices disk`
+    // exists to print a list for a human, and here the answer has to be one
+    // predictable device name.
     'd-i partman/early_command string debconf-set partman-auto/disk "$(for d in /sys/block/vd* /sys/block/sd* /sys/block/nvme*n*; do [ -e "$d/device" ] || continue; echo /dev/${d##*/}; break; done)"',
     `d-i partman-auto/method string ${config.layout === 'lvm' ? 'lvm' : 'regular'}`,
     'd-i partman-lvm/device_remove_lvm boolean true',
@@ -246,6 +247,13 @@ function kickstart(profile, config, hostname) {
   const user = config.adminUser;
   const storage = config.layout === 'lvm' ? 'lvm' : 'plain';
   const environment = profile.environment || 'minimal-environment';
+  // Anaconda does not carry the installer's console= into the installed system
+  // the way debian-installer does, so a machine installed on a serial console
+  // would come back with no console at all. Pass the operator's own console
+  // arguments through to the bootloader.
+  const consoles = String(config.extraKernelArgs || '')
+    .split(/\s+/)
+    .filter((arg) => /^console=[A-Za-z0-9,:]+$/.test(arg));
   return [
     '#version=RHEL9',
     `# network repair · ${profile.name}`,
@@ -256,6 +264,7 @@ function kickstart(profile, config, hostname) {
     `network --bootproto=dhcp --device=link --activate --hostname=${hostname}`,
     'rootpw --lock',
     `user --name=${user} --groups=wheel --shell=/bin/bash --uid=1000`,
+    ...(consoles.length ? [`bootloader --append="${consoles.join(' ')}"`] : []),
     'zerombr',
     'clearpart --all --initlabel --disklabel=gpt',
     `autopart --type=${storage}`,
