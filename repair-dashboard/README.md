@@ -305,9 +305,10 @@ cd repair-dashboard
 BASE_URL=http://127.0.0.1:3000 ADMIN_TOKEN=… ./scripts/check-install.sh
 PROFILE=rocky-9 INSTALL_TIMEOUT=3600 ./scripts/check-install.sh
 SECOND_DISK=4 ./scripts/check-install.sh   # a second disk: partitioning must not ask
+PROFILE=rocky-9 STAGE2_DISK=1 MEM=2048 ./scripts/check-install.sh  # stage2 off a disk, not RAM
 ```
 
-Three QEMU details it has to get right, all found by running a real installer:
+Four QEMU details it has to get right, all found by running a real installer:
 
 * The guest fetches the answers at `http://10.0.2.2:<port>` — slirp's host
   loopback, which is also the gateway d-i is handed by DHCP. A `guestfwd` on
@@ -318,6 +319,21 @@ Three QEMU details it has to get right, all found by running a real installer:
   an answer. The script unplugs the stick with `device_del` once the kernel and
   initrd are loaded, so the installer only ever sees the target disk. (It was
   this, not the disk list, that first looked like a partman problem.)
+* The RHEL family needs about 4 GiB of guest RAM. Anaconda fetches its own
+  stage2 — `install.img`, 1.21 GB for Rocky 9 — and dracut buffers it in a tmpfs
+  in the initrd, sized at roughly half of guest RAM: at 2 GiB the fetch ends in
+  `No space left on device`, `curl: (23) Failure writing output to destination`
+  and `dracut: FATAL: Failed to find a root filesystem in …/install.img`. The
+  script defaults `MEM=4096` for that reason; d-i and Subiquity stream from media
+  and run in 2 GiB (Debian 13 was measured end to end at `MEM=2048`).
+  `STAGE2_DISK=1` is for hosts that cannot spare 4 GiB: it builds a read-only
+  ext4 disk holding `images/install.img` and passes
+  `inst.stage2=hd:LABEL=OSBOOT-STAGE2`, which Anaconda's `anaconda-diskroot`
+  mounts where it lies rather than downloading it, so the guest never holds the
+  image in RAM. `STAGE2_IMG` points at a local copy of the image to skip the
+  download. The drive is attached read-only, and the run fails unless QEMU's
+  block stats show the guest reading through it — a stage2 that quietly went
+  back to being fetched into RAM would not pass.
 * The installed disk is booted with the NVRAM the installer wrote, because that
   is the boot entry a real machine keeps after the same install.
 

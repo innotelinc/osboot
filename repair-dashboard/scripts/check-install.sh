@@ -28,9 +28,11 @@ ADMIN_TOKEN=${ADMIN_TOKEN:-}
 PROFILE=${PROFILE:-debian-13}
 FAMILY=${FAMILY:-}
 PORT=${PORT:-3000}
-# Anaconda downloads its whole stage2 (install.img, hundreds of MB) into a
-# tmpfs in the initrd, so the RHEL family needs room for it and then some; d-i
-# and Subiquity stream from media instead.
+# Anaconda downloads its whole stage2 (install.img, 1.21 GB for Rocky 9) into a
+# tmpfs in the initrd, which dracut sizes at about half of guest RAM: below ~3.5
+# GiB the fetch dies with "No space left on device". So the RHEL family needs
+# about 4 GiB of guest RAM; d-i and Subiquity stream from media and are fine with
+# 2 GiB. STAGE2_DISK (below) is the way out when the host cannot give 4 GiB.
 MEM=${MEM:-4096}
 QEMU=${QEMU:-qemu-system-x86_64}
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
@@ -45,6 +47,16 @@ OUT_DIR=${OUT_DIR:-}
 # every installer stops to ask which one to wipe, so this is what a run needs to
 # show that the answer files make that choice on their own.
 SECOND_DISK=${SECOND_DISK:-0}
+# STAGE2_DISK attaches Anaconda's stage2 (install.img) on a read-only disk and
+# points inst.stage2= at it, instead of letting dracut download the image into an
+# initrd tmpfs. From a disk, Anaconda mounts the squashfs where it lies, so the
+# guest never has to hold 1.21 GB in RAM and the run fits a host that cannot spare
+# 4 GiB. 1 fetches <repo>/images/install.img from the profile's catalog repo;
+# STAGE2_IMG overrides that with a URL or an existing file, which also saves
+# re-downloading the same image on every run.
+STAGE2_DISK=${STAGE2_DISK:-0}
+STAGE2_IMG=${STAGE2_IMG:-}
+STAGE2_LABEL=${STAGE2_LABEL:-OSBOOT-STAGE2}
 MON="$HERE/qemu-monitor.py"
 WORK=$(mktemp -d)
 # Every QEMU this check starts is recorded here, so that no failure can leave one
@@ -151,6 +163,10 @@ case "$FAMILY" in
     ;;
 esac
 
+if [ "$STAGE2_DISK" != 0 ] && [ "$FAMILY" != rhel ]; then
+  fail "STAGE2_DISK=1 only applies to the rhel family: $PROFILE boots $FAMILY, whose installer streams from media instead of buffering a stage2 image"
+fi
+
 for firmware in "$OVMF_CODE" "$OVMF_VARS"; do
   [ -f "$firmware" ] || fail "OVMF firmware not found: $firmware (set OVMF_CODE and OVMF_VARS)"
 done
@@ -200,9 +216,53 @@ say "boot hop: http://$GUEST_HOST:$PORT (plain http, baked into the loader)"
 mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$WORK/ipxe.efi" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 
+kernel_args="console=ttyS0,115200n8"
+stage2_disk=()
+if [ "$STAGE2_DISK" != 0 ]; then
+  stage2_url=$STAGE2_IMG
+  if [ -z "$stage2_url" ]; then
+    repo=$(node -e 'const { findProfile } = require(process.argv[1]); const p = findProfile(process.argv[2]); process.stdout.write((p && p.repo) || "");' "$HERE/../catalog.js" "$PROFILE" 2>/dev/null || true)
+    [ -n "$repo" ] || fail "catalog.js has no repo for $PROFILE, so there is no install.img to fetch (set STAGE2_IMG)"
+    stage2_url="$repo/images/install.img"
+  fi
+  case "$stage2_url" in
+    http://*|https://*)
+      say "stage2: fetch $stage2_url"
+      curl -fL --retry 2 -o "$WORK/install.img" "$stage2_url" >"$WORK/stage2-fetch.log" 2>&1 ||
+        fail "could not download $stage2_url (see $WORK/stage2-fetch.log)"
+      stage2_img="$WORK/install.img"
+      ;;
+    *)
+      [ -f "$stage2_url" ] || fail "STAGE2_IMG is neither an http(s) URL nor a file: $stage2_url"
+      stage2_img=$stage2_url
+      ;;
+  esac
+  MKFS=${MKFS:-$(command -v mkfs.ext4 || echo /usr/sbin/mkfs.ext4)}
+  [ -x "$MKFS" ] || fail "mkfs.ext4 not found, and it is what builds the stage2 disk (set MKFS)"
+  mkdir -p "$WORK/stage2fs/images"
+  # Hard-link when the image already sits on this filesystem: the disk is then
+  # built from the same bytes without a second 1.2 GB copy.
+  ln -f "$stage2_img" "$WORK/stage2fs/images/install.img" 2>/dev/null ||
+    cp "$stage2_img" "$WORK/stage2fs/images/install.img"
+  stage2_bytes=$(stat -c %s "$WORK/stage2fs/images/install.img")
+  truncate -s $((stage2_bytes + 128 * 1024 * 1024)) "$WORK/stage2.img" ||
+    fail "could not create the stage2 disk image at $WORK/stage2.img"
+  # mkfs.ext4 -d fills the filesystem from a directory, so no root and no mount is
+  # needed. -q keeps the progress table out of the log.
+  "$MKFS" -q -F -L "$STAGE2_LABEL" -d "$WORK/stage2fs" "$WORK/stage2.img" >"$WORK/mkfs.log" 2>&1 ||
+    fail "could not build the stage2 disk (see $WORK/mkfs.log)"
+  rm -rf "$WORK/stage2fs"
+  # An explicit device id, so the monitor's blockstats name this drive and the run
+  # can show the image was read through it.
+  stage2_disk=(-drive "file=$WORK/stage2.img,if=none,id=stage2,format=raw,readonly=on"
+               -device virtio-blk-pci,drive=stage2,id=stage2disk)
+  kernel_args="$kernel_args inst.stage2=hd:LABEL=$STAGE2_LABEL"
+  say "stage2: install.img ($((stage2_bytes / 1024 / 1024))M) on a read-only disk labelled $STAGE2_LABEL"
+fi
+
 key=$(cat "$SSH_KEY.pub")
 say "arm $PROFILE ($FAMILY)"
-api "{\"profile\":\"$PROFILE\",\"mode\":\"arm\",\"armMinutes\":120,\"sshKeys\":[\"$key\"],\"extraKernelArgs\":\"console=ttyS0,115200n8\"}" >/dev/null
+api "{\"profile\":\"$PROFILE\",\"mode\":\"arm\",\"armMinutes\":120,\"sshKeys\":[\"$key\"],\"extraKernelArgs\":\"$kernel_args\"}" >/dev/null
 
 boot_script=$(curl -s -H "Host: $GUEST_HOST:$PORT" "$BASE_URL/boot.ipxe")
 answers_url="http://$GUEST_HOST:$PORT/answers/$PROFILE"
@@ -218,6 +278,12 @@ case "$boot_script" in
   *"kernel http"*) : ;;
   *) fail "the armed script carries no kernel line" ;;
 esac
+if [ "$STAGE2_DISK" != 0 ]; then
+  case "$boot_script" in
+    *"inst.stage2=hd:LABEL=$STAGE2_LABEL"*) : ;;
+    *) fail "the armed script carries no inst.stage2=hd:LABEL=$STAGE2_LABEL, so Anaconda would still fetch its stage2 into RAM" ;;
+  esac
+fi
 
 qemu() {
   local vars=$1 name=$2 accel=kvm cpu=host
@@ -253,6 +319,7 @@ qemu "$WORK/vars-install.fd" install \
   -drive file=fat:rw:"$WORK/esp",format=raw,if=none,id=esp \
   -device qemu-xhci,id=xhci -device usb-storage,drive=esp,bus=xhci.0,id=usbstick \
   -drive file="$WORK/disk.qcow2",if=virtio,format=qcow2,cache=unsafe \
+  "${stage2_disk[@]}" \
   "${second_disk[@]}" \
   -netdev user,id=n0 -device e1000,netdev=n0 \
   >"$WORK/qemu-install.log" 2>&1 &
@@ -274,9 +341,17 @@ sleep 5   # the kernel is still decompressing here; partitioning runs a few seco
 python3 "$MON" "$WORK/mon-install.sock" 'device_del usbstick' >/dev/null 2>&1 || true
 
 say "wait for the unattended install to run to the end"
+# Bytes the guest pulled through the stage2 disk, sampled while the installer runs:
+# QEMU exits when the install reboots, so there is no reading to take afterwards.
+stage2_read=0
 deadline=$((SECONDS + INSTALL_TIMEOUT))
 while [ $SECONDS -lt $deadline ]; do
   sleep 10
+  if [ "$STAGE2_DISK" != 0 ]; then
+    read_now=$(python3 "$MON" "$WORK/mon-install.sock" 'info blockstats' 2>/dev/null | tr -d '\r' |
+      awk '$1 == "stage2:" { for (i = 2; i <= NF; i++) if ($i ~ /^rd_bytes=/) { sub(/^rd_bytes=/, "", $i); print $i; exit } }' || true)
+    if [ -n "$read_now" ] && [ "$read_now" -gt "$stage2_read" ]; then stage2_read=$read_now; fi
+  fi
   if [ -n "$INSTALL_DONE" ] && grep -qi "$INSTALL_DONE" "$WORK/serial-install.log" 2>/dev/null; then break; fi
   kill -0 "$QEMU_PID" 2>/dev/null || break
 done
@@ -310,6 +385,15 @@ if [ -n "$INSTALL_DONE" ]; then
 else
   [ "$rebooted" = yes ] ||
     fail "the installer never rebooted cleanly, so it did not finish (see $WORK/serial-install.log)"
+fi
+# "hd:" stage2 is only worth anything if the image really came off the disk, and
+# dracut's own note about it is inside the guest's journal. What the host can see
+# is the drive: the guest cannot load a 1.2 GB squashfs without reading through it.
+if [ "$STAGE2_DISK" != 0 ]; then
+  if [ "$stage2_read" -lt 1048576 ]; then
+    fail "the guest read only ${stage2_read} bytes through the stage2 disk, so the stage2 came from somewhere else (see $WORK/serial-install.log)"
+  fi
+  say "stage2: the guest read $((stage2_read / 1024 / 1024))M through the attached disk, so install.img never sat in an initrd tmpfs"
 fi
 
 events=$(curl -s -H "cookie: $COOKIE" "$BASE_URL/api/events" || true)
